@@ -296,15 +296,17 @@ class SaveTheWorld(commands.Cog):
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             packs = founders_packs(await self.bot.epic.query_profile(auth, "common_core"))
-            codes = parse_friend_codes(await self.bot.epic.friend_codes(auth))
+            codes = parse_friend_codes(await self.bot.epic.all_friend_codes(auth))
         except (EpicError, aiohttp.ClientError, TimeoutError) as e:
             await self.handle_epic_error(interaction, e, own=True)
             return
         e = discord.Embed(title=f"Founders: {auth.display_name}", color=discord.Color.gold())
         e.add_field(name="Founder's Pack", value="\n".join(packs) or "Geen founder", inline=False)
         if codes:
-            lines = [f"`{c.code}` ({c.type})" for c in codes]
-            e.add_field(name=f"Ongebruikte codes: {len(codes)}", value="\n".join(lines)[:1024], inline=False)
+            for platform, label in (("epic", "Epic / PC"), ("xbox", "Xbox")):
+                lines = [f"`{c.code}`" for c in codes if c.platform == platform]
+                if lines:
+                    e.add_field(name=f"{label}: {len(lines)} ongebruikt", value="\n".join(lines)[:1024], inline=False)
             e.set_footer(text="Alleen jij ziet dit bericht. Deel codes alleen met mensen die je vertrouwt.")
         else:
             e.add_field(name="Ongebruikte codes", value="Geen", inline=False)

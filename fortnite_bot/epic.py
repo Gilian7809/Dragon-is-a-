@@ -187,11 +187,21 @@ class EpicClient:
         changes = data.get("profileChanges") or []
         return changes[0].get("profile", {}) if changes else {}
 
-    async def friend_codes(self, auth: DeviceAuth) -> list[dict]:
+    async def friend_codes(self, auth: DeviceAuth, platform: str = "epic") -> list[dict]:
+        """Ongebruikte founders codes. platform: "epic" (pc) of "xbox"."""
         data = await self._authed(
-            auth, "GET", f"{FORTNITE_URL}/game/v2/friendcodes/{auth.account_id}/epic"
+            auth, "GET", f"{FORTNITE_URL}/game/v2/friendcodes/{auth.account_id}/{platform}"
         )
-        return data or []
+        return [{**c, "platform": platform} for c in data or []]
+
+    async def all_friend_codes(self, auth: DeviceAuth) -> list[dict]:
+        """Codes voor Epic én Xbox. Een fout bij Xbox telt niet als geheel mislukt."""
+        codes = await self.friend_codes(auth, "epic")
+        try:
+            codes += await self.friend_codes(auth, "xbox")
+        except EpicError as e:
+            log.info("Xbox-codes ophalen mislukt: %s %s", e.status, e.code)
+        return codes
 
 
 # ---------- Save the World: missies ----------
@@ -376,6 +386,7 @@ class FriendCode:
     code: str
     type: str
     created: datetime | None
+    platform: str = "epic"
 
 
 def parse_friend_codes(raw: list[dict]) -> list[FriendCode]:
@@ -384,6 +395,7 @@ def parse_friend_codes(raw: list[dict]) -> list[FriendCode]:
             code=c.get("codeId", ""),
             type=c.get("codeType", ""),
             created=_parse_time(c.get("dateCreated")),
+            platform=c.get("platform", "epic"),
         )
         for c in raw
         if c.get("codeId")

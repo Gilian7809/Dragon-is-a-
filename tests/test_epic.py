@@ -129,6 +129,9 @@ async def test_epic_client_flow(monkeypatch):
     async def friendcodes(req):
         return web.json_response([{"codeId": "AAAA", "codeType": "CodeToken:FounderFriendInvite"}])
 
+    async def friendcodes_xbox(req):
+        return web.json_response([{"codeId": "XBOX1", "codeType": "CodeToken:FounderFriendInvite_XBOX"}])
+
     app = web.Application()
     app.router.add_post("/account/api/oauth/token", oauth)
     app.router.add_post("/account/api/public/account/acc/deviceAuth", device_auth)
@@ -136,6 +139,7 @@ async def test_epic_client_flow(monkeypatch):
     app.router.add_get("/fortnite/api/game/v2/world/info", world)
     app.router.add_post("/fortnite/api/game/v2/profile/acc/client/QueryProfile", query)
     app.router.add_get("/fortnite/api/game/v2/friendcodes/acc/epic", friendcodes)
+    app.router.add_get("/fortnite/api/game/v2/friendcodes/acc/xbox", friendcodes_xbox)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", 0)
@@ -155,7 +159,8 @@ async def test_epic_client_flow(monkeypatch):
             fresh = EpicClient(session)  # nieuwe client: moet via device_auth inloggen
             assert parse_mission_alerts(await fresh.world_info(auth))[0].vbucks == 80
             assert (await fresh.query_profile(auth, "campaign"))["stats"]["attributes"]["level"] == 5
-            assert parse_friend_codes(await fresh.friend_codes(auth))[0].code == "AAAA"
+            codes = parse_friend_codes(await fresh.all_friend_codes(auth))
+            assert [(c.code, c.platform) for c in codes] == [("AAAA", "epic"), ("XBOX1", "xbox")]
             await fresh.delete_device_auth(auth)
     finally:
         await runner.cleanup()
