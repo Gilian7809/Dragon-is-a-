@@ -1,6 +1,7 @@
 """SQLite-opslag voor lockers en waargenomen shopprijzen."""
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,6 +32,11 @@ CREATE TABLE IF NOT EXISTS premium (
     granted_by INTEGER NOT NULL,
     granted_at TEXT NOT NULL,
     note       TEXT
+);
+CREATE TABLE IF NOT EXISTS account_stats (
+    user_id    INTEGER PRIMARY KEY,
+    data       TEXT NOT NULL,      -- JSON
+    updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
@@ -78,6 +84,20 @@ class Storage:
             "SELECT cosmetic_id FROM locker WHERE user_id = ? ORDER BY added_at", (user_id,)
         ).fetchall()
         return [r[0] for r in rows]
+
+    def set_account_stats(self, user_id: int, data: dict) -> None:
+        self.db.execute(
+            "INSERT INTO account_stats VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET "
+            "data=excluded.data, updated_at=excluded.updated_at",
+            (user_id, json.dumps(data), datetime.now(timezone.utc).isoformat()),
+        )
+        self.db.commit()
+
+    def get_account_stats(self, user_id: int) -> tuple[dict, datetime] | None:
+        row = self.db.execute(
+            "SELECT data, updated_at FROM account_stats WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        return (json.loads(row[0]), datetime.fromisoformat(row[1])) if row else None
 
     # ---- prijzen ----
     def set_price(self, cosmetic_id: str, price: int, seen: str) -> None:

@@ -19,6 +19,7 @@ class Cosmetic:
     icon_url: str | None = None
     introduction: str | None = None
     shop_history: tuple[str, ...] = ()
+    gameplay_tags: tuple[str, ...] = ()
 
     @classmethod
     def from_api(cls, d: dict[str, Any]) -> "Cosmetic":
@@ -40,6 +41,7 @@ class Cosmetic:
             icon_url=images.get("icon") or images.get("smallIcon") or images.get("featured"),
             introduction=intro.get("text"),
             shop_history=tuple(d.get("shopHistory") or ()),
+            gameplay_tags=tuple(d.get("gameplayTags") or ()),
         )
 
     @property

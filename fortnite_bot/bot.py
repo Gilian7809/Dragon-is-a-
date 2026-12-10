@@ -16,7 +16,9 @@ from discord.ext import commands, tasks
 
 from . import prices
 from .api import FortniteAPI, FortniteAPIError
-from .epic import DeviceAuth, EpicClient, EpicError, Vault, locker_item_ids
+from .epic import (
+    DeviceAuth, EpicClient, EpicError, Vault, account_stats, favorite_outfit, locker_item_ids,
+)
 from .models import Cosmetic
 from .render import RARITY_COLORS, Tile, render_grid, sort_key
 from .storage import Storage
@@ -347,16 +349,10 @@ class Fortnite(commands.Cog):
         await interaction.response.defer(thinking=True)
         cosmetics.sort(key=sort_key)
         all_prices = [prices.price_for(c, self.storage) for c in cosmetics]
-        total = prices.total_value(all_prices)
-        estimated = sum(1 for p in all_prices if p.kind == "estimate")
         name = user.display_name.upper()
         groups = split_locker(cosmetics)
 
-        summary = f"**{len(cosmetics)} items** · totale waarde **{total:,} V-bucks**".replace(",", ".")
-        if estimated:
-            summary += f"\n-# ~ = geschatte prijs ({estimated} items)"
-        if len(groups) > 1:
-            summary += f"\n-# Verdeeld over {len(groups)} afbeeldingen"
+        embed = self.locker_embed(user, cosmetics, all_prices, len(groups))
 
         multi = len(groups) > 1
         rendered: list[tuple[BytesIO, str]] = []
@@ -380,7 +376,59 @@ class Fortnite(commands.Cog):
         batches = pack_files([b.getbuffer().nbytes for b, _ in rendered], limit=limit)
         for n, batch in enumerate(batches):
             files = [discord.File(rendered[i][0], rendered[i][1]) for i in batch]
-            await interaction.followup.send(summary if n == 0 else "", files=files)
+            if n == 0:
+                await interaction.followup.send(embed=embed, files=files)
+            else:
+                await interaction.followup.send(files=files)
+
+    def locker_embed(
+        self, user: discord.abc.User, cosmetics: list[Cosmetic], all_prices: list[prices.Price], images: int
+    ) -> discord.Embed:
+        stats_row = self.storage.get_account_stats(user.id)
+        stats, synced = stats_row if stats_row else ({}, None)
+        total = prices.total_value(all_prices)
+        estimated = sum(1 for p in all_prices if p.kind == "estimate")
+        not_for_sale = sum(1 for p in all_prices if p.kind == "unavailable")
+
+        e = discord.Embed(title="LOCKER", color=discord.Color.gold())
+        e.set_author(name=stats.get("epic_name") or user.display_name, icon_url=user.display_avatar.url)
+        fav = self.api.get_ci(stats["favorite"]) if stats.get("favorite") else None
+        if not fav:  # anders: de zeldzaamste outfit
+            fav = next((c for c in cosmetics if c.type == "outfit"), None)
+        if fav and fav.icon_url:
+            e.set_thumbnail(url=fav.icon_url)
+
+        worth = f"{vb()} **{nl(total)}**"
+        if estimated:
+            worth += f"\n-# {nl(estimated)} items geschat, {nl(not_for_sale)} niet te koop"
+        e.add_field(name="Account Worth", value=worth, inline=False)
+
+        counts: dict[str, int] = {}
+        for c in cosmetics:
+            counts[c.type_display] = counts.get(c.type_display, 0) + 1
+        top = sorted(counts.items(), key=lambda kv: -kv[1])[:6]
+        e.add_field(
+            name=f"Items: {nl(len(cosmetics))}",
+            value="\n".join(f"{t}: {nl(n)}" for t, n in top),
+            inline=False,
+        )
+
+        packs = stats.get("vbucks_packs") or []
+        if packs:
+            lines = [f"{vb()} {nl(a)} × {n}" for a, n in sorted(packs, key=lambda p: -p[0])]
+            lines.append(f"**Totaal: {vb()} {nl(sum(a * n for a, n in packs))}**")
+            e.add_field(name="Gekochte V-bucks", value="\n".join(lines), inline=False)
+        if "vbucks_balance" in stats:
+            e.add_field(name="V-bucks saldo", value=f"{vb()} {nl(stats['vbucks_balance'])}", inline=False)
+
+        footer = "Waarde = shopprijzen; ~ = geschat"
+        if images > 1:
+            footer += f" · {images} afbeeldingen"
+        if synced:
+            footer += " · gesynchroniseerd"
+            e.timestamp = synced
+        e.set_footer(text=footer)
+        return e
 
     @locker.command(name="synchroniseren", description="Haal je echte locker op van je gekoppelde Epic-account")
     async def locker_sync(self, interaction: discord.Interaction):
@@ -397,6 +445,14 @@ class Fortnite(commands.Cog):
         found = [c for c in map(self.api.get_ci, locker_item_ids(athena)) if c]
         unique = list({c.id: c for c in found}.values())
         self.storage.replace_locker(interaction.user.id, [c.id for c in unique])
+
+        stats = {"epic_name": auth.display_name, "favorite": favorite_outfit(athena)}
+        try:  # gekochte V-bucks en saldo; niet erg als dit mislukt
+            acc = account_stats(await self.bot.epic.query_profile(auth, "common_core"))
+            stats.update(vbucks_packs=acc.vbucks_packs, vbucks_balance=acc.vbucks_balance)
+        except (EpicError, aiohttp.ClientError, TimeoutError) as e:
+            log.info("common_core ophalen mislukt: %r", e)
+        self.storage.set_account_stats(interaction.user.id, stats)
         counts: dict[str, int] = {}
         for c in unique:
             counts[c.type_display] = counts.get(c.type_display, 0) + 1
@@ -407,6 +463,16 @@ class Fortnite(commands.Cog):
             + "\nBekijk hem met `/locker toon`.",
             ephemeral=True,
         )
+
+
+def vb() -> str:
+    """V-bucks-icoon in berichten. Eigen emoji instellen via VBUCKS_EMOJI in .env."""
+    return os.getenv("VBUCKS_EMOJI") or "💰"
+
+
+def nl(n: int) -> str:
+    """1226400 -> '1.226.400'"""
+    return f"{n:,}".replace(",", ".")
 
 
 LOCKER_CHUNK = 300  # max. tegels per afbeelding

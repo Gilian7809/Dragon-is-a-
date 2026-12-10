@@ -68,11 +68,27 @@ def estimate(c: "Cosmetic") -> int | None:
     return table[_tier(c)]
 
 
+NOT_FOR_SALE_TAGS = ("battlepass", "source.promo", "freepass", "source.starterpack", "source.event")
+
+
+def for_sale(c: "Cosmetic") -> bool:
+    """Was dit item los te koop in de item shop?
+
+    Battle Pass-, promo- en event-items niet; bij twijfel gaan we ervan uit van wel.
+    """
+    if c.shop_history:
+        return True
+    tags = [t.lower() for t in c.gameplay_tags]
+    if any("source.itemshop" in t for t in tags):
+        return True
+    return not any(bad in t for t in tags for bad in NOT_FOR_SALE_TAGS)
+
+
 def price_for(c: "Cosmetic", storage: "Storage") -> Price:
     seen = storage.get_price(c.id)
     if seen is not None:
         return Price(seen, "shop")
-    if c.shop_history:
+    if for_sale(c):
         est = estimate(c)
         if est is not None:
             return Price(est, "estimate")

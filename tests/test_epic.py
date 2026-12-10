@@ -173,3 +173,29 @@ async def test_epic_client_flow(monkeypatch):
     finally:
         await runner.cleanup()
     assert calls == ["oauth:authorization_code", "oauth:authorization_code", "oauth:device_auth", "delete"]
+
+
+def test_account_stats_and_favorite():
+    from fortnite_bot.epic import account_stats, favorite_outfit
+
+    cc = {
+        "stats": {"attributes": {"in_app_purchases": {"fulfillmentCounts": {
+            "FN_2800_POINTS": 69, "FN_13500_POINTS": 1, "FN_1000_POINTS": 95,
+            "FN_1000_POINTS_PS4": 5, "FN_STARTER_PACK": 3, "FN_5000_POINTS": 0,
+        }}}},
+        "items": {
+            "a": {"templateId": "Currency:MtxPurchased", "quantity": 1200},
+            "b": {"templateId": "Currency:MtxComplimentary", "quantity": 300},
+            "c": {"templateId": "Token:something", "quantity": 9},
+        },
+    }
+    st = account_stats(cc)
+    assert st.vbucks_packs == [(1000, 100), (2800, 69), (13500, 1)]
+    assert st.purchased_total == 1000 * 100 + 2800 * 69 + 13500
+    assert st.vbucks_balance == 1500
+    assert account_stats({}).vbucks_packs == []
+
+    assert favorite_outfit({"stats": {"attributes": {"favorite_character": "AthenaCharacter:cid_028"}}}) == "cid_028"
+    assert favorite_outfit({"stats": {"attributes": {"favorite_character": "guid1"}},
+                            "items": {"guid1": {"templateId": "AthenaCharacter:cid_x"}}}) == "cid_x"
+    assert favorite_outfit({}) is None

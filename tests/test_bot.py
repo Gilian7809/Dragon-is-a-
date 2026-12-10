@@ -10,7 +10,7 @@ from fortnite_bot.render import Tile, render_grid, sort_key
 from fortnite_bot.storage import Storage
 
 
-def raw(id, name, type_, rarity, shop_history=None, series=None):
+def raw(id, name, type_, rarity, shop_history=None, series=None, tags=None):
     d = {
         "id": id,
         "name": name,
@@ -20,6 +20,7 @@ def raw(id, name, type_, rarity, shop_history=None, series=None):
         "images": {"icon": f"https://example.invalid/{id}.png"},
         "introduction": {"text": "Introduced in Chapter 1, Season 1."},
         "shopHistory": shop_history,
+        "gameplayTags": tags,
     }
     if series:
         d["series"] = {"value": series, "colors": ["5cf2f3ff", "1d5e75ff"]}
@@ -28,7 +29,8 @@ def raw(id, name, type_, rarity, shop_history=None, series=None):
 
 RAW = [
     raw("CID_028", "Renegade Raider", "outfit", "rare", ["2017-11-01T00:00:00Z"]),
-    raw("CID_035", "Black Knight", "outfit", "legendary"),  # Battle Pass
+    raw("CID_035", "Black Knight", "outfit", "legendary",
+        tags=["Cosmetics.Source.Season2.BattlePass.Paid"]),  # Battle Pass
     raw("CID_ICON", "Ninja", "outfit", "icon", ["2020-01-17T00:00:00Z"], series="Icon Series"),
     raw("BID_001", "Raider's Revenge Bag", "backpack", "rare", ["2017-11-01T00:00:00Z"]),
     raw("Pickaxe_Lockjaw", "Raider's Revenge", "pickaxe", "epic", ["2018-01-01T00:00:00Z"]),
@@ -65,7 +67,8 @@ def test_prices(tmp_path):
     s = Storage(":memory:")
     p = lambda i: prices.price_for(api.get(i), s)  # noqa: E731
     assert p("CID_028") == prices.Price(1200, "estimate")
-    assert p("CID_035") == prices.Price(None, "unavailable")  # nooit in de shop
+    assert p("CID_035") == prices.Price(None, "unavailable")  # Battle Pass
+    assert p("EID_Floss") == prices.Price(500, "estimate")  # geen shopgeschiedenis: toch geschat
     assert p("CID_ICON").amount == 1500  # series -> epic-tier
     assert p("CID_MYTH").amount == 2000  # mythic -> legendary-tier
     assert p("BID_001").text == "Inbegrepen"
@@ -189,3 +192,14 @@ def test_multi_jpeg_smaller():
     jpg, e2 = render_grid("X", tiles, jpeg=True)
     assert (e1, e2) == ("png", "jpg")
     assert jpg.getbuffer().nbytes < 3 * 1024 * 1024
+
+
+def test_for_sale_tags():
+    def c(tags, history=None):
+        return Cosmetic.from_api(raw("X", "X", "outfit", "epic", history, tags=tags))
+
+    assert prices.for_sale(c(None))  # onbekend: wel
+    assert prices.for_sale(c(["Cosmetics.Source.ItemShop"]))
+    assert not prices.for_sale(c(["Cosmetics.Source.Season7.BattlePass.Paid"]))
+    assert not prices.for_sale(c(["Cosmetics.Source.Promo"]))
+    assert prices.for_sale(c(["Cosmetics.Source.Promo"], ["2020-01-01"]))  # shopgeschiedenis wint

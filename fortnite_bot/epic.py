@@ -373,6 +373,44 @@ def locker_item_ids(athena: dict) -> list[str]:
     return ids
 
 
+def favorite_outfit(athena: dict) -> str | None:
+    """ID van de favoriete/gekozen outfit, als die in het profiel staat."""
+    attrs = (athena.get("stats") or {}).get("attributes") or {}
+    fav = attrs.get("favorite_character") or ""
+    if fav and ":" not in fav:  # soms een item-GUID
+        fav = ((athena.get("items") or {}).get(fav) or {}).get("templateId", "")
+    kind, _, cid = fav.partition(":")
+    return cid if kind == "AthenaCharacter" and cid else None
+
+
+@dataclass
+class AccountStats:
+    vbucks_packs: list[tuple[int, int]] = field(default_factory=list)  # (aantal V-bucks, keer gekocht)
+    vbucks_balance: int = 0
+
+    @property
+    def purchased_total(self) -> int:
+        return sum(a * n for a, n in self.vbucks_packs)
+
+
+def account_stats(common_core: dict) -> AccountStats:
+    """Gekochte V-bucks-pakketten (echt geld) en huidig V-bucks-saldo."""
+    attrs = (common_core.get("stats") or {}).get("attributes") or {}
+    counts = (attrs.get("in_app_purchases") or {}).get("fulfillmentCounts") or {}
+    packs: dict[int, int] = {}
+    for key, n in counts.items():
+        m = re.fullmatch(r"FN_(\d+)_POINTS(?:_\w+)?", key, re.IGNORECASE)
+        if m and int(n) > 0:
+            amount = int(m.group(1))
+            packs[amount] = packs.get(amount, 0) + int(n)
+    balance = sum(
+        int(it.get("quantity") or 0)
+        for it in (common_core.get("items") or {}).values()
+        if (it.get("templateId") or "").lower().startswith("currency:mtx")
+    )
+    return AccountStats(sorted(packs.items()), balance)
+
+
 # ---------- Founders ----------
 FOUNDERS_PACKS = {
     "token:founderspack_1": "Standard Founder's Pack",
