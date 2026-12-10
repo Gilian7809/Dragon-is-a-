@@ -92,7 +92,10 @@ class FortniteAPI:
     def search(self, query: str, limit: int = 25) -> list[Cosmetic]:
         q = query.strip().lower()
         if not q:
-            return []
+            # Nog niets getypt: outfits die het laatst in de shop stonden
+            recent = [c for c in self.cosmetics.values() if c.type == "outfit" and c.last_seen]
+            recent.sort(key=lambda c: c.last_seen, reverse=True)
+            return recent[:limit]
         exact, starts, contains = [], [], []
         for c in self.cosmetics.values():
             n = c.name.lower()

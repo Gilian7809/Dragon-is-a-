@@ -56,6 +56,8 @@ def test_parse_and_search(tmp_path):
     assert api.resolve("CID_035").name == "Black Knight"
     assert api.resolve("blak knight").id == "CID_035"  # typfout via difflib
     assert api.resolve("bestaat niet echt") is None
+    # leeg veld: recentste shop-outfits eerst
+    assert [c.name for c in api.search("")] == ["Midas", "Ninja", "Renegade Raider"]
 
 
 def test_prices(tmp_path):
