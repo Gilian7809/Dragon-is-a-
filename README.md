@@ -66,7 +66,16 @@ Dit script:
 
 Zet de regels die het script laat zien in je `.env`. Vul optioneel `STW_CHANNEL_ID` in, dan plaatst de bot elke dag om 00:05 UTC de V-bucks-missies in dat kanaal.
 
-**Hoe gebruikers koppelen:** met `/epic koppelen` krijgen ze een knop naar Epic's inlogpagina. Daar kopiëren ze een eenmalige code (5 minuten geldig) en plakken die in een pop-up. De bot ziet nooit een wachtwoord. Hij bewaart alleen een versleutelde inlogsleutel. `/epic ontkoppelen` verwijdert die sleutel, ook bij Epic. Iedereen kan alleen zijn eigen account koppelen en bekijken.
+**Hoe gebruikers koppelen:** met `/epic koppelen` krijgen ze een knop naar Epic's inlogpagina. Daar kopiëren ze een eenmalige code (5 minuten geldig) en kiezen ze:
+
+- ⏱️ **Eenmalig** (veiligst): de bot slaat geen inlogsleutel op. De toegang geldt 30 minuten en wordt daarna bij Epic ingetrokken. Opgehaalde lockergegevens blijven wel bewaard. Werkt ook zonder `ENCRYPTION_KEY`.
+- 🔗 **Blijvend**: de bot bewaart een versleutelde inlogsleutel. `/epic ontkoppelen` verwijdert die, ook bij Epic.
+
+De bot ziet nooit een wachtwoord. Iedereen kan alleen zijn eigen account koppelen en bekijken.
+
+**Privacy:** bij `/locker toon @iemand` zie je alleen de items en de waarde. Epic-naam, gekochte V-bucks en saldo zie je alleen bij je eigen locker.
+
+**Limieten:** `/locker synchroniseren` werkt 1× per 5 minuten per persoon, `/stw info`/`profiel`/`founders` 1× per minuut, `/locker toon`, `/shop` en `/stw vbucks`/`missies` 1× per 30 seconden.
 
 ## Premium
 

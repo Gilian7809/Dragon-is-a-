@@ -224,3 +224,57 @@ def test_stw_info_helpers():
     assert not new and dict(eds)["Deluxe Edition"] and not dict(eds)["Ultimate Edition"]
     new, _ = stw_editions({}, has_campaign=False)
     assert not new  # geen STW
+
+
+async def test_temp_session(monkeypatch):
+    """Eenmalig: geen deviceAuth aanmaken, token verloopt, en wordt ingetrokken bij Epic."""
+    import time as _time
+
+    calls: list[str] = []
+
+    async def oauth(req):
+        form = await req.post()
+        calls.append(f"oauth:{form['grant_type']}")
+        return web.json_response({"access_token": "tmp", "expires_in": 7200, "account_id": "acc",
+                                  "displayName": "Vriend"})
+
+    async def device_auth(req):
+        calls.append("deviceAuth")
+        return web.json_response({}, status=500)
+
+    async def kill(req):
+        calls.append(f"kill:{req.match_info['token']}")
+        return web.Response(status=204)
+
+    async def world(req):
+        assert req.headers["Authorization"] == "bearer tmp"
+        return web.json_response(WORLD)
+
+    app = web.Application()
+    app.router.add_post("/account/api/oauth/token", oauth)
+    app.router.add_post("/account/api/public/account/acc/deviceAuth", device_auth)
+    app.router.add_delete("/account/api/oauth/sessions/kill/{token}", kill)
+    app.router.add_get("/fortnite/api/game/v2/world/info", world)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    monkeypatch.setattr(epic, "ACCOUNT_URL", f"http://127.0.0.1:{port}/account/api")
+    monkeypatch.setattr(epic, "FORTNITE_URL", f"http://127.0.0.1:{port}/fortnite/api")
+    try:
+        async with aiohttp.ClientSession() as session:
+            client = EpicClient(session)
+            auth = await client.start_temp_session(CODE, max_minutes=30)
+            assert auth.is_temp and auth.device_id == "" and auth.secret == ""
+            assert 29 * 60 < auth.temp_expires - _time.time() <= 30 * 60  # 30 min, niet 2 uur
+            assert parse_mission_alerts(await client.world_info(auth))[0].vbucks == 80
+
+            auth.temp_expires = _time.time() - 1
+            with pytest.raises(EpicError) as ei:
+                await client.world_info(auth)
+            assert ei.value.code == epic.TEMP_EXPIRED
+            await client.end_temp_session(auth)
+    finally:
+        await runner.cleanup()
+    assert calls == ["oauth:authorization_code", "kill:tmp"]  # nooit deviceAuth of device_auth-login

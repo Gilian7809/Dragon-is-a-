@@ -61,10 +61,28 @@ class EpicError(Exception):
 
 @dataclass
 class DeviceAuth:
+    """Inloggegevens voor één account.
+
+    Blijvend: device_id + secret (versleuteld opgeslagen).
+    Eenmalig: alleen een tijdelijke access token in het geheugen (device_id/secret leeg).
+    """
     account_id: str
     device_id: str
     secret: str
     display_name: str = ""
+    temp_token: str | None = None
+    temp_expires: float = 0.0
+
+    @property
+    def is_temp(self) -> bool:
+        return self.temp_token is not None
+
+    @property
+    def temp_expired(self) -> bool:
+        return self.is_temp and time.time() >= self.temp_expires
+
+
+TEMP_EXPIRED = "bot.temp_session_expired"
 
 
 # ---------- versleuteling van device auths ----------
@@ -148,7 +166,25 @@ class EpicClient:
         self._tokens[tok.account_id] = tok
         return DeviceAuth(tok.account_id, data["deviceId"], data["secret"], tok.display_name)
 
+    async def start_temp_session(self, authorization_code: str, max_minutes: int) -> DeviceAuth:
+        """Eenmalig: wissel de code in voor een tijdelijke token. Er wordt niets blijvends aangemaakt."""
+        tok = await self._oauth({"grant_type": "authorization_code", "code": authorization_code})
+        expires = min(tok.expires_at, time.time() + max_minutes * 60)
+        return DeviceAuth(tok.account_id, "", "", tok.display_name, tok.access_token, expires)
+
+    async def end_temp_session(self, auth: DeviceAuth) -> None:
+        """Trek de tijdelijke token in bij Epic."""
+        if auth.temp_token:
+            await self._request(
+                "DELETE", f"{ACCOUNT_URL}/oauth/sessions/kill/{auth.temp_token}",
+                headers={"Authorization": f"bearer {auth.temp_token}"},
+            )
+
     async def token(self, auth: DeviceAuth) -> str:
+        if auth.is_temp:
+            if auth.temp_expired:
+                raise EpicError("Eenmalige sessie verlopen", code=TEMP_EXPIRED)
+            return auth.temp_token  # type: ignore[return-value]
         lock = self._locks.setdefault(auth.account_id, asyncio.Lock())
         async with lock:
             tok = self._tokens.get(auth.account_id)

@@ -127,6 +127,8 @@ class FortniteBot(commands.Bot):
             msg = "⭐ Dit is een premium-functie."
             if self.premium_info:
                 msg += f"\n{self.premium_info}"
+        elif isinstance(error, app_commands.CommandOnCooldown):
+            msg = f"⏳ Even wachten: je kunt dit over {int(error.retry_after) + 1} seconden weer gebruiken."
         elif isinstance(error, NotOwner):
             msg = "Alleen de eigenaar van de bot kan dit gebruiken."
         else:
@@ -142,6 +144,21 @@ class FortniteBot(commands.Bot):
         if self.http_session:
             await self.http_session.close()
         await super().close()
+
+
+class RateLimit:
+    """Eenvoudige limiet per gebruiker die alleen gelukte acties meetelt."""
+
+    def __init__(self, seconds: int):
+        self.seconds = seconds
+        self.last: dict[int, float] = {}
+
+    def retry_after(self, user_id: int) -> int:
+        left = self.last.get(user_id, 0) + self.seconds - time.time()
+        return int(left) if left > 0 else 0
+
+    def hit(self, user_id: int) -> None:
+        self.last[user_id] = time.time()
 
 
 class ConfirmClear(discord.ui.View):
@@ -172,6 +189,7 @@ class Fortnite(commands.Cog):
         self.bot = bot
         self.api = bot.api
         self.storage = bot.storage
+        self.sync_limit = RateLimit(300)  # 1x per 5 minuten per persoon
         self.shop_task.start()
 
     def cog_unload(self) -> None:
@@ -242,6 +260,7 @@ class Fortnite(commands.Cog):
 
     # ---------- /shop ----------
     @app_commands.command(name="shop", description="De huidige Fortnite item shop als afbeelding")
+    @app_commands.checks.cooldown(1, 30, key=lambda i: i.user.id)
     async def shop(self, interaction: discord.Interaction):
         await interaction.response.defer(thinking=True)
         try:
@@ -319,6 +338,7 @@ class Fortnite(commands.Cog):
         )
 
     @locker.command(name="toon", description="Laat een locker zien als afbeelding, met V-bucks-waarde")
+    @app_commands.checks.cooldown(1, 30, key=lambda i: i.user.id)
     @app_commands.describe(gebruiker="Van wie (standaard: jezelf)", soort="Alleen één soort item tonen")
     @app_commands.choices(soort=[
         app_commands.Choice(name="Outfits", value="outfit"),
@@ -352,7 +372,8 @@ class Fortnite(commands.Cog):
         name = user.display_name.upper()
         groups = split_locker(cosmetics)
 
-        embed = self.locker_embed(user, cosmetics, all_prices, len(groups))
+        own = user.id == interaction.user.id
+        embed = self.locker_embed(user, cosmetics, all_prices, len(groups), own=own)
 
         multi = len(groups) > 1
         rendered: list[tuple[BytesIO, str]] = []
@@ -382,10 +403,13 @@ class Fortnite(commands.Cog):
                 await interaction.followup.send(files=files)
 
     def locker_embed(
-        self, user: discord.abc.User, cosmetics: list[Cosmetic], all_prices: list[prices.Price], images: int
+        self, user: discord.abc.User, cosmetics: list[Cosmetic], all_prices: list[prices.Price],
+        images: int, own: bool = True,
     ) -> discord.Embed:
         stats_row = self.storage.get_account_stats(user.id)
         stats, synced = stats_row if stats_row else ({}, None)
+        if not own:  # privacy: Epic-naam, gekochte V-bucks en saldo alleen bij je eigen locker
+            stats = {"favorite": stats.get("favorite")}
         total = prices.total_value(all_prices)
         estimated = sum(1 for p in all_prices if p.kind == "estimate")
         not_for_sale = sum(1 for p in all_prices if p.kind == "unavailable")
@@ -436,6 +460,13 @@ class Fortnite(commands.Cog):
         auth = await stw.require_user_auth(interaction)
         if not auth:
             return
+        wait = self.sync_limit.retry_after(interaction.user.id)
+        if wait:
+            await interaction.response.send_message(
+                f"⏳ Je hebt net gesynchroniseerd. Probeer het over {wait // 60 + 1} minuten opnieuw.",
+                ephemeral=True,
+            )
+            return
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             athena = await self.bot.epic.query_profile(auth, "athena")
@@ -453,6 +484,7 @@ class Fortnite(commands.Cog):
         except (EpicError, aiohttp.ClientError, TimeoutError) as e:
             log.info("common_core ophalen mislukt: %r", e)
         self.storage.set_account_stats(interaction.user.id, stats)
+        self.sync_limit.hit(interaction.user.id)
         counts: dict[str, int] = {}
         for c in unique:
             counts[c.type_display] = counts.get(c.type_display, 0) + 1

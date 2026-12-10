@@ -203,3 +203,44 @@ def test_for_sale_tags():
     assert not prices.for_sale(c(["Cosmetics.Source.Season7.BattlePass.Paid"]))
     assert not prices.for_sale(c(["Cosmetics.Source.Promo"]))
     assert prices.for_sale(c(["Cosmetics.Source.Promo"], ["2020-01-01"]))  # shopgeschiedenis wint
+
+
+def test_rate_limit(monkeypatch):
+    import fortnite_bot.bot as botmod
+
+    now = [1000.0]
+    monkeypatch.setattr(botmod.time, "time", lambda: now[0])
+    rl = botmod.RateLimit(300)
+    assert rl.retry_after(1) == 0
+    rl.hit(1)
+    assert rl.retry_after(1) == 300 and rl.retry_after(2) == 0
+    now[0] += 301
+    assert rl.retry_after(1) == 0
+
+
+async def test_locker_embed_privacy(tmp_path):
+    from types import SimpleNamespace
+
+    from fortnite_bot.bot import Config, Fortnite, FortniteBot
+
+    bot = FortniteBot(Config(token="x", data_dir=tmp_path))
+    bot.api = make_api(tmp_path)
+    cog = Fortnite(bot)
+    try:
+        bot.storage.set_account_stats(1, {"epic_name": "GeheimeNaam", "favorite": "cid_028",
+                                          "vbucks_packs": [[1000, 5]], "vbucks_balance": 999})
+        user = SimpleNamespace(id=1, display_name="Vriend", display_avatar=SimpleNamespace(url="https://x/a.png"))
+        cs = sorted(bot.api.cosmetics.values(), key=sort_key)
+        ps = [prices.price_for(c, bot.storage) for c in cs]
+
+        mine = str(cog.locker_embed(user, cs, ps, 1, own=True).to_dict())
+        assert "GeheimeNaam" in mine and "Gekochte V-bucks" in mine and "saldo" in mine
+
+        other = cog.locker_embed(user, cs, ps, 1, own=False).to_dict()
+        text = str(other)
+        assert "GeheimeNaam" not in text and "Gekochte V-bucks" not in text and "saldo" not in text
+        assert other["author"]["name"] == "Vriend"
+        assert other["thumbnail"]["url"].endswith("CID_028.png")  # favoriete skin mag wel
+    finally:
+        cog.shop_task.cancel()
+        await bot.close()
