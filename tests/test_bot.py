@@ -169,3 +169,23 @@ def test_render_full_chunk_fits_discord():
     tiles = [Tile(cs[i % len(cs)], prices.Price(1500, "shop"), fake_icon(str(i))) for i in range(300)]
     buf, ext = render_grid("LOCKER VAN TESTER · OUTFIT (1/3)", tiles, subtitle="300 Outfit", total_value=450000)
     assert buf.getbuffer().nbytes < 10 * 1024 * 1024, (ext, buf.getbuffer().nbytes)
+
+
+def test_pack_files():
+    from fortnite_bot.bot import pack_files
+
+    MB = 1024 * 1024
+    assert pack_files([], limit=10 * MB) == []
+    assert pack_files([2 * MB] * 4, limit=10 * MB) == [[0, 1, 2, 3]]
+    assert pack_files([4 * MB, 4 * MB, 4 * MB], limit=10 * MB) == [[0, 1], [2]]
+    assert pack_files([MB // 10] * 12, limit=10 * MB) == [list(range(10)), [10, 11]]
+    assert pack_files([12 * MB, MB], limit=10 * MB) == [[0], [1]]  # te groot alleen: eigen bericht
+
+
+def test_multi_jpeg_smaller():
+    cs = [Cosmetic.from_api(r) for r in RAW]
+    tiles = [Tile(cs[i % len(cs)], prices.Price(800, "shop"), fake_icon(str(i))) for i in range(300)]
+    png, e1 = render_grid("X", tiles)
+    jpg, e2 = render_grid("X", tiles, jpeg=True)
+    assert (e1, e2) == ("png", "jpg")
+    assert jpg.getbuffer().nbytes < 3 * 1024 * 1024

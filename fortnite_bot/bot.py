@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+from io import BytesIO
 import os
 import time
 from dataclasses import dataclass, field
@@ -357,6 +358,8 @@ class Fortnite(commands.Cog):
         if len(groups) > 1:
             summary += f"\n-# Verdeeld over {len(groups)} afbeeldingen"
 
+        multi = len(groups) > 1
+        rendered: list[tuple[BytesIO, str]] = []
         for i, (label, chunk) in enumerate(groups):
             tiles = [Tile(c, prices.price_for(c, self.storage)) for c in chunk]
             for t, icon in zip(tiles, await self.api.fetch_icons(chunk)):
@@ -368,11 +371,16 @@ class Fortnite(commands.Cog):
             subtitle = " · ".join(f"{n} {t}" for t, n in counts.items())
             value = prices.total_value([t.price for t in tiles])
             buf, ext = await self.bot.loop.run_in_executor(
-                None, lambda: render_grid(title, tiles, subtitle=subtitle, total_value=value)
+                None, lambda: render_grid(title, tiles, subtitle=subtitle, total_value=value, jpeg=multi)
             )
-            await interaction.followup.send(
-                summary if i == 0 else "", file=discord.File(buf, f"locker_{i + 1}.{ext}")
-            )
+            rendered.append((buf, f"locker_{i + 1}.{ext}"))
+
+        # Zo veel mogelijk afbeeldingen in één bericht (max. 10 en onder de uploadlimiet)
+        limit = upload_limit(interaction)
+        batches = pack_files([b.getbuffer().nbytes for b, _ in rendered], limit=limit)
+        for n, batch in enumerate(batches):
+            files = [discord.File(rendered[i][0], rendered[i][1]) for i in batch]
+            await interaction.followup.send(summary if n == 0 else "", files=files)
 
     @locker.command(name="synchroniseren", description="Haal je echte locker op van je gekoppelde Epic-account")
     async def locker_sync(self, interaction: discord.Interaction):
@@ -402,6 +410,27 @@ class Fortnite(commands.Cog):
 
 
 LOCKER_CHUNK = 300  # max. tegels per afbeelding
+MAX_FILES_PER_MESSAGE = 10  # Discord-limiet
+
+
+def upload_limit(interaction: discord.Interaction) -> int:
+    """Uploadlimiet per bericht in bytes, met wat marge (standaard 10 MB, meer op geboostte servers)."""
+    limit = interaction.guild.filesize_limit if interaction.guild else 10 * 1024 * 1024
+    return int(max(limit, 10 * 1024 * 1024) * 0.95)
+
+
+def pack_files(sizes: list[int], limit: int, max_files: int = MAX_FILES_PER_MESSAGE) -> list[list[int]]:
+    """Verdeel bestanden (op volgorde) over zo weinig mogelijk berichten."""
+    batches: list[list[int]] = [[]]
+    total = 0
+    for i, size in enumerate(sizes):
+        batch = batches[-1]
+        if batch and (len(batch) >= max_files or total + size > limit):
+            batches.append([])
+            batch, total = batches[-1], 0
+        batch.append(i)
+        total += size
+    return batches if batches[0] else []
 
 
 def split_locker(cosmetics: list[Cosmetic]) -> list[tuple[str, list[Cosmetic]]]:

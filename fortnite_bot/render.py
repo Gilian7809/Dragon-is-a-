@@ -159,8 +159,9 @@ def render_grid(
     subtitle: str | None = None,
     total_value: int | None = None,
     max_tiles: int = 400,
+    jpeg: bool = False,
 ) -> tuple[BytesIO, str]:
-    """Geeft (afbeelding, bestandsnaam-extensie) terug."""
+    """Geeft (afbeelding, bestandsnaam-extensie) terug. jpeg=True: altijd JPEG (veel kleiner)."""
     tiles = tiles[:max_tiles]
     n = max(1, len(tiles))
     size = 200 if n <= 60 else 150 if n <= 150 else 120
@@ -206,11 +207,15 @@ def render_grid(
 
     out = BytesIO()
     rgb = canvas.convert("RGB")
-    rgb.save(out, "PNG", optimize=True)
-    ext = "png"
-    if out.tell() > 8 * 1024 * 1024:  # Discord-limiet: dan JPEG
-        out = BytesIO()
-        rgb.save(out, "JPEG", quality=88)
-        ext = "jpg"
+    ext = "jpg"
+    if jpeg:
+        rgb.save(out, "JPEG", quality=85, optimize=True)
+    else:
+        rgb.save(out, "PNG", optimize=True)
+        ext = "png"
+        if out.tell() > 8 * 1024 * 1024:  # Discord-limiet: dan JPEG
+            out = BytesIO()
+            rgb.save(out, "JPEG", quality=88)
+            ext = "jpg"
     out.seek(0)
     return out, ext
