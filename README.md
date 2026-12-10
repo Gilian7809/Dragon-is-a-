@@ -86,7 +86,7 @@ Zet `bold.ttf` en/of `regular.ttf` in een map `fonts/` naast deze README. Dan ge
 ## Tests
 
 ```bash
-pip install pytest
+pip install pytest pytest-asyncio
 python -m pytest
 ```
 
