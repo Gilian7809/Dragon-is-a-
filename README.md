@@ -10,7 +10,7 @@ Een Discord-bot in Python die je Fortnite-locker als afbeelding laat zien, inclu
 | `/locker importeren <items>` | Meerdere items tegelijk toevoegen, gescheiden door komma's |
 | `/locker verwijderen <item>` | Item uit je locker halen |
 | `/locker leegmaken` | Hele locker leegmaken (met bevestiging) |
-| `/locker toon [gebruiker] [soort]` | Locker-afbeelding met totale waarde; eventueel alleen outfits, emotes, enz. |
+| `/locker toon [gebruiker] [soort] [prive]` | Overzicht met totale waarde, daaronder de locker-afbeeldingen; eventueel alleen één soort, of privé (alleen jij ziet het) |
 | `/item <naam>` | Info over een item: zeldzaamheid, prijs, laatst in de shop |
 | `/shop` | De huidige item shop als afbeelding |
 | `/epic koppelen` / `ontkoppelen` / `status` | Je eigen Epic-account koppelen (via Epic's eigen inlogpagina) |

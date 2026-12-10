@@ -1,6 +1,7 @@
 """De Discord-bot: slash commands voor items, de shop en lockers."""
 from __future__ import annotations
 
+import asyncio
 import itertools
 import logging
 from io import BytesIO
@@ -283,8 +284,8 @@ class Fortnite(commands.Cog):
         for t, icon in zip(tiles, icons):
             t.icon = icon
         date = shop.date[:10] if shop.date else ""
-        buf, ext = await self.bot.loop.run_in_executor(
-            None, lambda: render_grid(f"ITEM SHOP {date}", tiles, subtitle=f"{len(tiles)} items")
+        buf, ext = await asyncio.to_thread(
+            lambda: render_grid(f"ITEM SHOP {date}", tiles, subtitle=f"{len(tiles)} items")
         )
         await interaction.followup.send(file=discord.File(buf, f"shop.{ext}"))
 
@@ -339,7 +340,11 @@ class Fortnite(commands.Cog):
 
     @locker.command(name="toon", description="Laat een locker zien als afbeelding, met V-bucks-waarde")
     @app_commands.checks.cooldown(1, 30, key=lambda i: i.user.id)
-    @app_commands.describe(gebruiker="Van wie (standaard: jezelf)", soort="Alleen één soort item tonen")
+    @app_commands.describe(
+        gebruiker="Van wie (standaard: jezelf)",
+        soort="Alleen één soort item tonen",
+        prive="Alleen jij ziet het resultaat",
+    )
     @app_commands.choices(soort=[
         app_commands.Choice(name="Outfits", value="outfit"),
         app_commands.Choice(name="Backblings", value="backpack"),
@@ -353,6 +358,7 @@ class Fortnite(commands.Cog):
         interaction: discord.Interaction,
         gebruiker: discord.User | None = None,
         soort: app_commands.Choice[str] | None = None,
+        prive: bool = False,
     ):
         user = gebruiker or interaction.user
         cosmetics = [c for c in map(self.api.get, self.storage.get_locker(user.id)) if c]
@@ -366,7 +372,7 @@ class Fortnite(commands.Cog):
                 ephemeral=True,
             )
             return
-        await interaction.response.defer(thinking=True)
+        await interaction.response.defer(thinking=True, ephemeral=prive)
         cosmetics.sort(key=sort_key)
         all_prices = [prices.price_for(c, self.storage) for c in cosmetics]
         name = user.display_name.upper()
@@ -374,6 +380,9 @@ class Fortnite(commands.Cog):
 
         own = user.id == interaction.user.id
         embed = self.locker_embed(user, cosmetics, all_prices, len(groups), own=own)
+        # Eerst de kaart met de waarde (Discord zet bijlagen altijd boven een kaart in hetzelfde
+        # bericht), daarna de afbeeldingen in een eigen bericht eronder.
+        await interaction.followup.send(embed=embed, ephemeral=prive)
 
         multi = len(groups) > 1
         rendered: list[tuple[BytesIO, str]] = []
@@ -387,20 +396,17 @@ class Fortnite(commands.Cog):
                 counts[c.type_display] = counts.get(c.type_display, 0) + 1
             subtitle = " · ".join(f"{n} {t}" for t, n in counts.items())
             value = prices.total_value([t.price for t in tiles])
-            buf, ext = await self.bot.loop.run_in_executor(
-                None, lambda: render_grid(title, tiles, subtitle=subtitle, total_value=value, jpeg=multi)
+            buf, ext = await asyncio.to_thread(
+                lambda: render_grid(title, tiles, subtitle=subtitle, total_value=value, jpeg=multi)
             )
             rendered.append((buf, f"locker_{i + 1}.{ext}"))
 
         # Zo veel mogelijk afbeeldingen in één bericht (max. 10 en onder de uploadlimiet)
         limit = upload_limit(interaction)
         batches = pack_files([b.getbuffer().nbytes for b, _ in rendered], limit=limit)
-        for n, batch in enumerate(batches):
+        for batch in batches:
             files = [discord.File(rendered[i][0], rendered[i][1]) for i in batch]
-            if n == 0:
-                await interaction.followup.send(embed=embed, files=files)
-            else:
-                await interaction.followup.send(files=files)
+            await interaction.followup.send(files=files, ephemeral=prive)
 
     def locker_embed(
         self, user: discord.abc.User, cosmetics: list[Cosmetic], all_prices: list[prices.Price],
