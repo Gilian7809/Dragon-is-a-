@@ -1,0 +1,394 @@
+"""Client voor Epic's (onofficiële) Fortnite-API: inloggen, Save the World en founders codes.
+
+Let op: dit zijn interne endpoints van Epic. Ze kunnen zonder waarschuwing veranderen.
+Inloggen gaat via "device auth": een sleutel die aan één account gekoppeld is en die de
+gebruiker zelf aanmaakt door in te loggen op Epic's eigen inlogpagina. De bot ziet nooit
+een e-mailadres of wachtwoord.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+import os
+import re
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+
+import aiohttp
+from cryptography.fernet import Fernet, InvalidToken
+
+log = logging.getLogger(__name__)
+
+ACCOUNT_URL = "https://account-public-service-prod.ol.epicgames.com/account/api"
+FORTNITE_URL = "https://fngw-mcp-gc-livefn.ol.epicgames.com/fortnite/api"
+
+# Publiek bekende client van de Fortnite Android-app (zelfde als community-libraries gebruiken).
+# Te overschrijven via .env als Epic dit ooit wijzigt.
+DEFAULT_CLIENT_ID = "3f69e56c7649492c8cc29f1af08a8a12"
+DEFAULT_CLIENT_SECRET = "b51ee9cb12234f50a69efa67ef53812e"
+
+
+def client_credentials() -> tuple[str, str]:
+    return (
+        os.getenv("EPIC_CLIENT_ID") or DEFAULT_CLIENT_ID,
+        os.getenv("EPIC_CLIENT_SECRET") or DEFAULT_CLIENT_SECRET,
+    )
+
+
+def login_url() -> str:
+    """Pagina waar de gebruiker (ingelogd bij Epic) een eenmalige authorization code krijgt."""
+    return f"https://www.epicgames.com/id/api/redirect?clientId={client_credentials()[0]}&responseType=code"
+
+
+def extract_code(text: str) -> str | None:
+    """Haal de 32-tekens authorization code uit wat de gebruiker plakt (code of hele JSON)."""
+    m = re.search(r'"authorizationCode"\s*:\s*"([0-9a-f]{32})"', text)
+    if m:
+        return m.group(1)
+    m = re.fullmatch(r"\s*([0-9a-f]{32})\s*", text)
+    return m.group(1) if m else None
+
+
+class EpicError(Exception):
+    def __init__(self, message: str, code: str | None = None, status: int | None = None):
+        super().__init__(message)
+        self.code = code
+        self.status = status
+
+
+@dataclass
+class DeviceAuth:
+    account_id: str
+    device_id: str
+    secret: str
+    display_name: str = ""
+
+
+# ---------- versleuteling van device auths ----------
+class Vault:
+    """Versleutelt geheimen met Fernet (AES). De sleutel staat in .env (ENCRYPTION_KEY)."""
+
+    def __init__(self, key: str | bytes):
+        self.f = Fernet(key)
+
+    @staticmethod
+    def new_key() -> str:
+        return Fernet.generate_key().decode()
+
+    def encrypt(self, text: str) -> str:
+        return self.f.encrypt(text.encode()).decode()
+
+    def decrypt(self, token: str) -> str:
+        try:
+            return self.f.decrypt(token.encode()).decode()
+        except InvalidToken as e:
+            raise EpicError("Kan opgeslagen login niet ontsleutelen (andere ENCRYPTION_KEY?)") from e
+
+
+# ---------- HTTP ----------
+@dataclass
+class _Token:
+    access_token: str
+    expires_at: float
+    account_id: str
+    display_name: str = ""
+
+
+class EpicClient:
+    def __init__(self, session: aiohttp.ClientSession):
+        self.session = session
+        self._tokens: dict[str, _Token] = {}  # per account_id
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    @staticmethod
+    def _basic() -> str:
+        cid, secret = client_credentials()
+        return "basic " + base64.b64encode(f"{cid}:{secret}".encode()).decode()
+
+    async def _request(self, method: str, url: str, **kw: Any) -> Any:
+        async with self.session.request(
+            method, url, timeout=aiohttp.ClientTimeout(total=30), **kw
+        ) as resp:
+            if resp.status == 204:
+                return None
+            data = await resp.json(content_type=None)
+            if resp.status >= 400:
+                data = data or {}
+                raise EpicError(
+                    data.get("errorMessage") or f"HTTP {resp.status}",
+                    code=data.get("errorCode"),
+                    status=resp.status,
+                )
+            return data
+
+    async def _oauth(self, form: dict[str, str]) -> _Token:
+        data = await self._request(
+            "POST", f"{ACCOUNT_URL}/oauth/token",
+            headers={"Authorization": self._basic()}, data={**form, "token_type": "eg1"},
+        )
+        return _Token(
+            access_token=data["access_token"],
+            expires_at=time.time() + int(data.get("expires_in", 7200)) - 120,
+            account_id=data["account_id"],
+            display_name=data.get("displayName", ""),
+        )
+
+    # ---- inloggen ----
+    async def create_device_auth(self, authorization_code: str) -> DeviceAuth:
+        """Wissel een eenmalige authorization code in voor een blijvende device auth."""
+        tok = await self._oauth({"grant_type": "authorization_code", "code": authorization_code})
+        data = await self._request(
+            "POST", f"{ACCOUNT_URL}/public/account/{tok.account_id}/deviceAuth",
+            headers={"Authorization": f"bearer {tok.access_token}"},
+        )
+        self._tokens[tok.account_id] = tok
+        return DeviceAuth(tok.account_id, data["deviceId"], data["secret"], tok.display_name)
+
+    async def token(self, auth: DeviceAuth) -> str:
+        lock = self._locks.setdefault(auth.account_id, asyncio.Lock())
+        async with lock:
+            tok = self._tokens.get(auth.account_id)
+            if tok is None or tok.expires_at < time.time():
+                tok = await self._oauth({
+                    "grant_type": "device_auth",
+                    "account_id": auth.account_id,
+                    "device_id": auth.device_id,
+                    "secret": auth.secret,
+                })
+                self._tokens[auth.account_id] = tok
+            return tok.access_token
+
+    async def delete_device_auth(self, auth: DeviceAuth) -> None:
+        tok = await self.token(auth)
+        await self._request(
+            "DELETE",
+            f"{ACCOUNT_URL}/public/account/{auth.account_id}/deviceAuth/{auth.device_id}",
+            headers={"Authorization": f"bearer {tok}"},
+        )
+        self._tokens.pop(auth.account_id, None)
+
+    async def _authed(self, auth: DeviceAuth, method: str, url: str, **kw: Any) -> Any:
+        headers = {"Authorization": f"bearer {await self.token(auth)}"}
+        return await self._request(method, url, headers=headers, **kw)
+
+    # ---- Fortnite ----
+    async def world_info(self, auth: DeviceAuth) -> dict:
+        return await self._authed(auth, "GET", f"{FORTNITE_URL}/game/v2/world/info")
+
+    async def query_profile(self, auth: DeviceAuth, profile_id: str) -> dict:
+        data = await self._authed(
+            auth, "POST",
+            f"{FORTNITE_URL}/game/v2/profile/{auth.account_id}/client/QueryProfile",
+            params={"profileId": profile_id, "rvn": "-1"}, json={},
+        )
+        changes = data.get("profileChanges") or []
+        return changes[0].get("profile", {}) if changes else {}
+
+    async def friend_codes(self, auth: DeviceAuth) -> list[dict]:
+        data = await self._authed(
+            auth, "GET", f"{FORTNITE_URL}/game/v2/friendcodes/{auth.account_id}/epic"
+        )
+        return data or []
+
+
+# ---------- Save the World: missies ----------
+MISSION_TYPES = {
+    "1gate": "Fight the Storm", "2gate": "Fight the Storm", "3gate": "Fight the Storm",
+    "4gate": "Fight the Storm", "cat1": "Fight the Category 1 Storm",
+    "cat2": "Fight the Category 2 Storm", "cat3": "Fight the Category 3 Storm",
+    "cat4": "Fight the Category 4 Storm", "evacuateshelter": "Evacuate the Shelter",
+    "retrievethedata": "Retrieve the Data", "launchtherocket": "Launch the Rocket",
+    "deliverthebomb": "Deliver the Bomb",
+    "ridethelightning": "Ride the Lightning", "repairtheshelter": "Repair the Shelter",
+    "resupply": "Resupply", "eliminateandcollect": "Eliminate and Collect",
+    "refuelthebase": "Refuel the Homebase", "buildtheradargrid": "Build the Radar Grid",
+    "destroytheencampments": "Destroy the Encampments", "datacollection": "Data Collection",
+    "rescuethesurvivors": "Rescue the Survivors", "huntthetitan": "Hunt the Titan",
+    "buildoffbase": "Build off Base",
+}
+
+REWARD_NAMES = {
+    "accountresource:currency_mtxswap": "V-bucks",
+    "accountresource:eventcurrency_scaling": "Gold",
+    "accountresource:voucher_basicpack": "Upgrade Llama-ticket",
+    "accountresource:reagent_c_t01": "Pure Drop of Rain",
+    "accountresource:reagent_c_t02": "Lightning in a Bottle",
+    "accountresource:reagent_c_t03": "Eye of the Storm",
+    "accountresource:reagent_c_t04": "Storm Shard",
+    "accountresource:reagent_evolverarity_vr": "Epic PERK-UP!",
+    "accountresource:reagent_evolverarity_sr": "Legendary PERK-UP!",
+    "accountresource:reagent_people": "Training Manual",
+    "accountresource:reagent_weapons": "Weapon Designs",
+    "accountresource:reagent_traps": "Trap Designs",
+    "accountresource:heroxp": "Hero XP",
+    "accountresource:schematicxp": "Schematic XP",
+    "accountresource:personnelxp": "Survivor XP",
+}
+
+
+def mission_type(generator: str | None) -> str:
+    if not generator:
+        return "Missie"
+    g = generator.lower().rsplit("/", 1)[-1]
+    g = g.split(".")[0].removeprefix("missiongen_").replace("_new", "").replace("_", "")
+    for key, name in MISSION_TYPES.items():
+        if key.lower() in g:
+            return name
+    return g or "Missie"
+
+
+def reward_name(item_type: str) -> str:
+    t = item_type.lower()
+    if t in REWARD_NAMES:
+        return REWARD_NAMES[t]
+    # bv. "Hero:hid_commando_007_sr_t01" -> "Hero (sr)"
+    kind, _, rest = item_type.partition(":")
+    rarity = next((r for r in ("_sr_", "_vr_", "_r_", "_uc_", "_c_") if r in rest.lower() + "_"), "")
+    rarity_txt = {"_sr_": "Legendary", "_vr_": "Epic", "_r_": "Rare", "_uc_": "Uncommon", "_c_": "Common"}.get(rarity, "")
+    return f"{rarity_txt} {kind}".strip()
+
+
+@dataclass
+class MissionAlert:
+    theater: str
+    mission: str
+    difficulty: str
+    rewards: list[tuple[str, int]]
+    available_until: datetime | None
+
+    @property
+    def vbucks(self) -> int:
+        return sum(q for n, q in self.rewards if n == "V-bucks")
+
+
+def _parse_time(s: str | None) -> datetime | None:
+    if not s:
+        return None
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def difficulty_label(row: str | None) -> str:
+    """'Theater_Hard_Zone5' -> 'Hard 5'. Echte power levels staan in een datatabel van de game."""
+    if not row:
+        return ""
+    m = re.search(r"Theater_([A-Za-z]+?)_?Zone(\d+)", row)
+    if m:
+        return f"{m.group(1)} {m.group(2)}"
+    return row.replace("Theater_", "").replace("_", " ")
+
+
+def parse_mission_alerts(world: dict) -> list[MissionAlert]:
+    theaters: dict[str, str] = {}
+    for t in world.get("theaters") or []:
+        theaters[t.get("uniqueId", "")] = (t.get("displayName") or {}).get("en") or "Onbekend"
+
+    # (theater, tile) -> missie
+    missions: dict[tuple[str, int], dict] = {}
+    for m in world.get("missions") or []:
+        for am in m.get("availableMissions") or []:
+            missions[(m.get("theaterId", ""), am.get("tileIndex", -1))] = am
+
+    alerts: list[MissionAlert] = []
+    for group in world.get("missionAlerts") or []:
+        theater_id = group.get("theaterId", "")
+        theater = theaters.get(theater_id, "Onbekend")
+        for a in group.get("availableMissionAlerts") or []:
+            mission = missions.get((theater_id, a.get("tileIndex", -1)), {})
+            items = (a.get("missionAlertRewards") or {}).get("items") or []
+            rewards = [(reward_name(i.get("itemType", "")), int(i.get("quantity", 1))) for i in items]
+            alerts.append(MissionAlert(
+                theater=theater,
+                mission=mission_type(mission.get("missionGenerator")),
+                difficulty=difficulty_label((mission.get("missionDifficultyInfo") or {}).get("rowName")),
+                rewards=rewards,
+                available_until=_parse_time(a.get("availableUntil")),
+            ))
+    return alerts
+
+
+# ---------- Save the World: profiel ----------
+@dataclass
+class CampaignSummary:
+    has_stw: bool
+    commander_level: int = 0
+    collection_book_level: int = 0
+    research: dict[str, int] = field(default_factory=dict)
+    heroes: int = 0
+    schematics: int = 0
+    survivors: int = 0
+    daily_quests: list[str] = field(default_factory=list)
+
+
+def summarize_campaign(profile: dict) -> CampaignSummary:
+    items: dict[str, dict] = profile.get("items") or {}
+    attrs = (profile.get("stats") or {}).get("attributes") or {}
+    if not items and not attrs:
+        return CampaignSummary(has_stw=False)
+    s = CampaignSummary(
+        has_stw=True,
+        commander_level=int(attrs.get("level") or 0),
+        collection_book_level=int(
+            (attrs.get("collection_book") or {}).get("maxBookXpLevelAchieved") or 0
+        ),
+        research={k: int(v) for k, v in (attrs.get("research_levels") or {}).items()},
+    )
+    for it in items.values():
+        tid = (it.get("templateId") or "").lower()
+        if tid.startswith("hero:"):
+            s.heroes += 1
+        elif tid.startswith("schematic:"):
+            s.schematics += 1
+        elif tid.startswith("worker:"):
+            s.survivors += 1
+        elif tid.startswith("quest:daily_") and (it.get("attributes") or {}).get("quest_state") == "Active":
+            s.daily_quests.append(tid.split(":", 1)[1].removeprefix("daily_").replace("_", " "))
+    return s
+
+
+# ---------- Founders ----------
+FOUNDERS_PACKS = {
+    "token:founderspack_1": "Standard Founder's Pack",
+    "token:founderspack_2": "Deluxe Founder's Pack",
+    "token:founderspack_3": "Super Deluxe Founder's Pack",
+    "token:founderspack_4": "Limited Edition Founder's Pack",
+    "token:founderspack_5": "Ultimate Edition Founder's Pack",
+}
+
+
+def founders_packs(common_core: dict) -> list[str]:
+    """Welke Founder's Packs het account heeft (uit het common_core-profiel)."""
+    found = []
+    for it in (common_core.get("items") or {}).values():
+        name = FOUNDERS_PACKS.get((it.get("templateId") or "").lower())
+        if name and name not in found:
+            found.append(name)
+    return found
+
+
+@dataclass
+class FriendCode:
+    code: str
+    type: str
+    created: datetime | None
+
+
+def parse_friend_codes(raw: list[dict]) -> list[FriendCode]:
+    return [
+        FriendCode(
+            code=c.get("codeId", ""),
+            type=c.get("codeType", ""),
+            created=_parse_time(c.get("dateCreated")),
+        )
+        for c in raw
+        if c.get("codeId")
+    ]
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)

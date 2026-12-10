@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import aiohttp
@@ -13,9 +14,12 @@ from discord.ext import commands, tasks
 
 from . import prices
 from .api import FortniteAPI, FortniteAPIError
+from .epic import DeviceAuth, EpicClient, Vault
 from .models import Cosmetic
 from .render import RARITY_COLORS, Tile, render_grid, sort_key
 from .storage import Storage
+from .premium import NotOwner, NotPremium, Premium
+from .stw import SaveTheWorld
 
 log = logging.getLogger(__name__)
 
@@ -25,30 +29,110 @@ def embed_color(c: Cosmetic) -> discord.Color:
     return discord.Color.from_rgb(*light)
 
 
+@dataclass
+class Config:
+    token: str
+    data_dir: Path = Path("data")
+    language: str = "en"
+    api_key: str | None = None
+    dev_guild: int | None = None
+    owner_ids: set[int] = field(default_factory=set)
+    encryption_key: str | None = None
+    bot_auth: DeviceAuth | None = None
+    stw_channel_id: int | None = None
+    premium_info: str | None = None
+
+    @classmethod
+    def from_env(cls) -> "Config":
+        def opt_int(name: str) -> int | None:
+            v = os.getenv(name, "").strip()
+            return int(v) if v else None
+
+        token = os.getenv("DISCORD_TOKEN", "").strip()
+        if not token:
+            raise SystemExit("DISCORD_TOKEN ontbreekt. Kopieer .env.example naar .env en vul je token in.")
+        bot_auth = None
+        acc, dev, sec = (os.getenv(k, "").strip() for k in
+                         ("EPIC_BOT_ACCOUNT_ID", "EPIC_BOT_DEVICE_ID", "EPIC_BOT_SECRET"))
+        if acc and dev and sec:
+            bot_auth = DeviceAuth(acc, dev, sec, "bot")
+        return cls(
+            token=token,
+            data_dir=Path(os.getenv("DATA_DIR") or "data"),
+            language=os.getenv("FORTNITE_LANGUAGE") or "en",
+            api_key=os.getenv("FORTNITE_API_KEY") or None,
+            dev_guild=opt_int("DEV_GUILD_ID"),
+            owner_ids={int(x) for x in os.getenv("OWNER_IDS", "").replace(" ", "").split(",") if x},
+            encryption_key=os.getenv("ENCRYPTION_KEY") or None,
+            bot_auth=bot_auth,
+            stw_channel_id=opt_int("STW_CHANNEL_ID"),
+            premium_info=os.getenv("PREMIUM_INFO") or None,
+        )
+
+
 class FortniteBot(commands.Bot):
-    def __init__(self, data_dir: Path, language: str, api_key: str | None, dev_guild: int | None):
+    def __init__(self, config: Config):
         super().__init__(command_prefix=commands.when_mentioned, intents=discord.Intents.default())
-        self.data_dir = data_dir
-        self.language = language
-        self.api_key = api_key
-        self.dev_guild = dev_guild
-        self.storage = Storage(data_dir / "bot.db")
+        self.config = config
+        self.data_dir = config.data_dir
+        self.storage = Storage(config.data_dir / "bot.db")
+        self.owner_ids_set: set[int] = set(config.owner_ids)
+        self.vault = Vault(config.encryption_key) if config.encryption_key else None
+        self.bot_auth = config.bot_auth
+        self.stw_channel_id = config.stw_channel_id
+        self.premium_info = config.premium_info
         self.http_session: aiohttp.ClientSession | None = None
         self.api: FortniteAPI | None = None
+        self.epic: EpicClient | None = None
+        self.tree.on_error = self.on_app_command_error
 
     async def setup_hook(self) -> None:
         self.http_session = aiohttp.ClientSession()
-        self.api = FortniteAPI(self.http_session, self.data_dir / "cache", self.language, self.api_key)
+        self.api = FortniteAPI(self.http_session, self.data_dir / "cache",
+                               self.config.language, self.config.api_key)
+        self.epic = EpicClient(self.http_session)
         await self.api.load_cosmetics()
+
+        if not self.owner_ids_set:  # standaard: eigenaar van de Discord-applicatie
+            app = await self.application_info()
+            if app.team:
+                self.owner_ids_set = {m.id for m in app.team.members}
+            else:
+                self.owner_ids_set = {app.owner.id}
+        if not self.vault:
+            log.warning("ENCRYPTION_KEY ontbreekt: /epic koppelen staat uit")
+        if not self.bot_auth:
+            log.warning("EPIC_BOT_* ontbreekt: /stw vbucks en /stw missies staan uit")
+
         await self.add_cog(Fortnite(self))
-        if self.dev_guild:
-            guild = discord.Object(id=self.dev_guild)
+        await self.add_cog(SaveTheWorld(self))
+        await self.add_cog(Premium(self))
+        if self.config.dev_guild:
+            guild = discord.Object(id=self.config.dev_guild)
             self.tree.copy_global_to(guild=guild)
             await self.tree.sync(guild=guild)
-            log.info("Commands gesynct naar testserver %s", self.dev_guild)
+            log.info("Commands gesynct naar testserver %s", self.config.dev_guild)
         else:
             await self.tree.sync()
             log.info("Commands globaal gesynct (kan tot een uur duren)")
+
+    async def on_app_command_error(
+        self, interaction: discord.Interaction, error: app_commands.AppCommandError
+    ) -> None:
+        if isinstance(error, NotPremium):
+            msg = "⭐ Dit is een premium-functie."
+            if self.premium_info:
+                msg += f"\n{self.premium_info}"
+        elif isinstance(error, NotOwner):
+            msg = "Alleen de eigenaar van de bot kan dit gebruiken."
+        else:
+            log.error("Fout in /%s", interaction.command and interaction.command.qualified_name,
+                      exc_info=error)
+            msg = "Er ging iets mis. Probeer het later opnieuw."
+        if interaction.response.is_done():
+            await interaction.followup.send(msg, ephemeral=True)
+        else:
+            await interaction.response.send_message(msg, ephemeral=True)
 
     async def close(self) -> None:
         if self.http_session:
@@ -286,14 +370,5 @@ def main() -> None:
 
     load_dotenv()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    token = os.getenv("DISCORD_TOKEN")
-    if not token:
-        raise SystemExit("DISCORD_TOKEN ontbreekt. Kopieer .env.example naar .env en vul je token in.")
-    guild = os.getenv("DEV_GUILD_ID")
-    bot = FortniteBot(
-        data_dir=Path(os.getenv("DATA_DIR", "data")),
-        language=os.getenv("FORTNITE_LANGUAGE", "en"),
-        api_key=os.getenv("FORTNITE_API_KEY") or None,
-        dev_guild=int(guild) if guild else None,
-    )
-    bot.run(token, log_handler=None)
+    config = Config.from_env()
+    FortniteBot(config).run(config.token, log_handler=None)

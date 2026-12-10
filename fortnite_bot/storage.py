@@ -17,6 +17,21 @@ CREATE TABLE IF NOT EXISTS prices (
     price       INTEGER NOT NULL,
     last_seen   TEXT    NOT NULL
 );
+CREATE TABLE IF NOT EXISTS epic_accounts (
+    user_id      INTEGER PRIMARY KEY,
+    account_id   TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    device_id    TEXT NOT NULL,
+    secret_enc   TEXT NOT NULL,
+    linked_at    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS premium (
+    user_id    INTEGER PRIMARY KEY,
+    until      TEXT,              -- NULL = voor altijd
+    granted_by INTEGER NOT NULL,
+    granted_at TEXT NOT NULL,
+    note       TEXT
+);
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -89,3 +104,65 @@ class Storage:
             (key, value),
         )
         self.db.commit()
+
+    # ---- Epic-koppelingen ----
+    def link_epic(self, user_id: int, account_id: str, display_name: str,
+                  device_id: str, secret_enc: str) -> None:
+        self.db.execute(
+            "INSERT INTO epic_accounts VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET "
+            "account_id=excluded.account_id, display_name=excluded.display_name, "
+            "device_id=excluded.device_id, secret_enc=excluded.secret_enc, linked_at=excluded.linked_at",
+            (user_id, account_id, display_name, device_id, secret_enc,
+             datetime.now(timezone.utc).isoformat()),
+        )
+        self.db.commit()
+
+
+    def get_epic(self, user_id: int) -> tuple[str, str, str, str] | None:
+        """(account_id, display_name, device_id, secret_enc) of None."""
+        return self.db.execute(
+            "SELECT account_id, display_name, device_id, secret_enc FROM epic_accounts WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+
+
+    def unlink_epic(self, user_id: int) -> bool:
+        cur = self.db.execute("DELETE FROM epic_accounts WHERE user_id = ?", (user_id,))
+        self.db.commit()
+        return cur.rowcount > 0
+
+
+    # ---- premium ----
+    def grant_premium(self, user_id: int, until: datetime | None, granted_by: int,
+                      note: str | None = None) -> None:
+        self.db.execute(
+            "INSERT INTO premium VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET "
+            "until=excluded.until, granted_by=excluded.granted_by, granted_at=excluded.granted_at, "
+            "note=excluded.note",
+            (user_id, until.isoformat() if until else None, granted_by,
+             datetime.now(timezone.utc).isoformat(), note),
+        )
+        self.db.commit()
+
+
+    def revoke_premium(self, user_id: int) -> bool:
+        cur = self.db.execute("DELETE FROM premium WHERE user_id = ?", (user_id,))
+        self.db.commit()
+        return cur.rowcount > 0
+
+
+    def premium_until(self, user_id: int) -> tuple[bool, datetime | None]:
+        """(heeft premium, einddatum of None voor altijd)."""
+        row = self.db.execute("SELECT until FROM premium WHERE user_id = ?", (user_id,)).fetchone()
+        if row is None:
+            return False, None
+        if row[0] is None:
+            return True, None
+        until = datetime.fromisoformat(row[0])
+        return until > datetime.now(timezone.utc), until
+
+
+    def list_premium(self) -> list[tuple[int, datetime | None, str | None]]:
+        rows = self.db.execute("SELECT user_id, until, note FROM premium ORDER BY granted_at").fetchall()
+        return [(u, datetime.fromisoformat(t) if t else None, n) for u, t, n in rows]
+

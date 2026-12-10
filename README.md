@@ -13,6 +13,13 @@ Een Discord-bot in Python die je Fortnite-locker als afbeelding laat zien, inclu
 | `/locker toon [gebruiker] [soort]` | Locker-afbeelding met totale waarde; eventueel alleen outfits, emotes, enz. |
 | `/item <naam>` | Info over een item: zeldzaamheid, prijs, laatst in de shop |
 | `/shop` | De huidige item shop als afbeelding |
+| `/epic koppelen` / `ontkoppelen` / `status` | Je eigen Epic-account koppelen (via Epic's eigen inlogpagina) |
+| `/stw vbucks` | Save the World-missies met V-bucks van vandaag |
+| `/stw missies [alles]` | Mission alerts met de beste beloningen (V-bucks, legendary, PERK-UP) |
+| `/stw profiel` | Je STW-profiel: commander level, research, aantal heroes, daily quests |
+| `/stw founders` ⭐ | **Premium:** welk Founder's Pack je hebt en je ongebruikte founders codes |
+| `/premium status` | Of je premium hebt en tot wanneer |
+| `/premiumbeheer geven` / `afnemen` / `lijst` | Alleen voor de eigenaar: premium uitdelen |
 
 ## Hoe de V-bucks-waarde werkt
 
@@ -43,6 +50,35 @@ Tip: vul `DEV_GUILD_ID` in met het ID van je server (rechtsklik op de server →
 
 Bij de eerste start downloadt de bot de lijst met alle cosmetics (~enkele MB). Die wordt 6 uur bewaard in `data/cache/`.
 
+## Save the World en Epic-login
+
+De STW-commando's gebruiken Epic's eigen (onofficiële) API. Die kan zonder waarschuwing veranderen.
+
+**Eenmalige setup:**
+
+```bash
+python -m fortnite_bot.setup_epic
+```
+
+Dit script:
+1. maakt een `ENCRYPTION_KEY`. Daarmee worden de gekoppelde accounts van gebruikers versleuteld opgeslagen. Raak je hem kwijt, dan moet iedereen opnieuw koppelen.
+2. koppelt je **reserve**-Epic-account aan de bot. Dat is nodig voor `/stw vbucks` en `/stw missies`. Gebruik dus niet je hoofdaccount: als Epic de bot niet toestaat, kan dat account geblokkeerd worden.
+
+Zet de regels die het script laat zien in je `.env`. Vul optioneel `STW_CHANNEL_ID` in, dan plaatst de bot elke dag om 00:05 UTC de V-bucks-missies in dat kanaal.
+
+**Hoe gebruikers koppelen:** met `/epic koppelen` krijgen ze een knop naar Epic's inlogpagina. Daar kopiëren ze een eenmalige code (5 minuten geldig) en plakken die in een pop-up. De bot ziet nooit een wachtwoord. Hij bewaart alleen een versleutelde inlogsleutel. `/epic ontkoppelen` verwijdert die sleutel, ook bij Epic. Iedereen kan alleen zijn eigen account koppelen en bekijken.
+
+## Premium
+
+Premium deel je handmatig uit, bijvoorbeeld nadat iemand betaald heeft:
+
+- `/premiumbeheer geven @iemand dagen:30 notitie:"betaald via Tikkie"` geeft 30 dagen premium. Heeft iemand al premium, dan wordt het verlengd. Zonder `dagen` is het voor altijd.
+- `/premiumbeheer afnemen @iemand` neemt premium af. `/premiumbeheer lijst` toont iedereen met premium.
+
+Alleen de eigenaar(s) kunnen dit. Dat zijn de ID's in `OWNER_IDS`, of anders de eigenaar van de Discord-app. Eigenaren hebben zelf altijd premium. Met `PREMIUM_INFO` stel je de tekst in die mensen zonder premium te zien krijgen, bijvoorbeeld hoe ze kunnen betalen.
+
+Let op: Epic's fan content-beleid beperkt geld verdienen met Fortnite-content. Een betaalde bot die hun onofficiële API gebruikt, is dus voor eigen risico.
+
 ## Eigen lettertype (optioneel)
 
 Zet `bold.ttf` en/of `regular.ttf` in een map `fonts/` naast deze README. Dan gebruikt de bot dat lettertype in plaats van het standaardlettertype.
@@ -54,8 +90,8 @@ pip install pytest
 python -m pytest
 ```
 
-De tests gebruiken nepdata (geen internet nodig) en maken een voorbeeldafbeelding in `tests/output/locker_voorbeeld.png`.
+De tests gebruiken nepdata en een nep-Epic-server (geen internet nodig) en maken een voorbeeldafbeelding in `tests/output/locker_voorbeeld.png`.
 
 ## Nog niet ingebouwd
 
-De echte locker automatisch ophalen via een Epic-login zit er niet in. Epic heeft daar geen officiële API voor. Dat kan later toegevoegd worden.
+De locker wordt nog niet automatisch opgehaald via de Epic-login. Dat kan nu wel worden toegevoegd, omdat de koppeling er al is.

@@ -1,0 +1,162 @@
+"""Tests voor de Epic-client, STW-parsing en premium (met een nep-Epic-server, geen internet)."""
+from datetime import datetime, timedelta, timezone
+
+import aiohttp
+import pytest
+from aiohttp import web
+
+from fortnite_bot import epic
+from fortnite_bot.epic import (
+    DeviceAuth, EpicClient, EpicError, Vault, extract_code, founders_packs,
+    mission_type, parse_friend_codes, parse_mission_alerts, reward_name, summarize_campaign,
+)
+from fortnite_bot.storage import Storage
+
+CODE = "0123456789abcdef0123456789abcdef"
+
+WORLD = {
+    "theaters": [{"uniqueId": "T1", "displayName": {"en": "Twine Peaks"}}],
+    "missions": [{"theaterId": "T1", "availableMissions": [{
+        "tileIndex": 7,
+        "missionGenerator": "/SaveTheWorld/World/MissionGens/MissionGen_1Gate_New.MissionGen_1Gate_New_C",
+        "missionDifficultyInfo": {"rowName": "Theater_Endgame_Zone5"},
+    }]}],
+    "missionAlerts": [{"theaterId": "T1", "availableMissionAlerts": [
+        {"tileIndex": 7, "availableUntil": "2026-12-11T00:00:00.000Z",
+         "missionAlertRewards": {"items": [{"itemType": "AccountResource:currency_mtxswap", "quantity": 80}]}},
+        {"tileIndex": 99, "missionAlertRewards": {"items": [
+            {"itemType": "Hero:hid_commando_007_sr_t01", "quantity": 1}]}},
+        {"tileIndex": 98, "missionAlertRewards": {"items": [
+            {"itemType": "AccountResource:heroxp", "quantity": 500}]}},
+    ]}],
+}
+
+
+def test_extract_code():
+    assert extract_code(CODE) == CODE
+    assert extract_code(f'{{"redirectUrl":"x","authorizationCode":"{CODE}","sid":null}}') == CODE
+    assert extract_code("hallo") is None
+    assert extract_code(CODE + "00") is None
+
+
+def test_vault_roundtrip():
+    v = Vault(Vault.new_key())
+    assert v.decrypt(v.encrypt("geheim")) == "geheim"
+    with pytest.raises(EpicError):
+        Vault(Vault.new_key()).decrypt(v.encrypt("geheim"))
+
+
+def test_mission_parsing():
+    alerts = parse_mission_alerts(WORLD)
+    assert len(alerts) == 3
+    a = alerts[0]
+    assert (a.theater, a.mission, a.difficulty, a.vbucks) == ("Twine Peaks", "Fight the Storm", "Endgame 5", 80)
+    assert alerts[1].rewards == [("Legendary Hero", 1)]
+    assert alerts[1].mission == "Missie"
+    assert mission_type("MissionGen_EvacuateShelter_C") == "Evacuate the Shelter"
+    assert reward_name("AccountResource:reagent_evolverarity_sr") == "Legendary PERK-UP!"
+
+
+def test_campaign_and_founders():
+    assert not summarize_campaign({}).has_stw
+    s = summarize_campaign({
+        "stats": {"attributes": {"level": 310, "collection_book": {"maxBookXpLevelAchieved": 120},
+                                 "research_levels": {"fortitude": 120, "offense": 120}}},
+        "items": {
+            "a": {"templateId": "Hero:hid_x"}, "b": {"templateId": "Schematic:sid_y"},
+            "c": {"templateId": "Worker:w"}, "d": {"templateId": "Worker:w2"},
+            "e": {"templateId": "Quest:daily_destroyfiretrucks", "attributes": {"quest_state": "Active"}},
+            "f": {"templateId": "Quest:daily_old", "attributes": {"quest_state": "Claimed"}},
+        },
+    })
+    assert (s.commander_level, s.collection_book_level, s.heroes, s.schematics, s.survivors) == (310, 120, 1, 1, 2)
+    assert s.research["fortitude"] == 120
+    assert s.daily_quests == ["destroyfiretrucks"]
+
+    packs = founders_packs({"items": {"x": {"templateId": "Token:FoundersPack_3"}, "y": {"templateId": "Token:other"}}})
+    assert packs == ["Super Deluxe Founder's Pack"]
+    codes = parse_friend_codes([{"codeId": "ABCD-1234", "codeType": "CodeToken:FounderFriendInvite",
+                                 "dateCreated": "2017-07-25T00:00:00.000Z"}, {"codeType": "x"}])
+    assert len(codes) == 1 and codes[0].code == "ABCD-1234" and codes[0].created.year == 2017
+
+
+def test_premium_storage():
+    s = Storage(":memory:")
+    now = datetime.now(timezone.utc)
+    assert s.premium_until(1) == (False, None)
+    s.grant_premium(1, None, 99, "betaald")
+    assert s.premium_until(1) == (True, None)
+    s.grant_premium(2, now - timedelta(days=1), 99)
+    ok, until = s.premium_until(2)
+    assert not ok and until is not None
+    assert [r[0] for r in s.list_premium()] == [1, 2]
+    assert s.revoke_premium(1) and not s.revoke_premium(1)
+
+    s.link_epic(5, "acc", "Naam", "dev", "enc")
+    assert s.get_epic(5) == ("acc", "Naam", "dev", "enc")
+    assert s.unlink_epic(5) and s.get_epic(5) is None
+
+
+async def test_epic_client_flow(monkeypatch):
+    """Volledige flow tegen een nep-Epic-server: code -> device auth -> token -> data."""
+    calls: list[str] = []
+
+    async def oauth(req):
+        form = await req.post()
+        calls.append(f"oauth:{form['grant_type']}")
+        assert req.headers["Authorization"].startswith("basic ")
+        if form["grant_type"] == "authorization_code" and form["code"] != CODE:
+            return web.json_response({"errorCode": "errors.com.epicgames.account.oauth.authorization_code_not_found",
+                                      "errorMessage": "nope"}, status=400)
+        return web.json_response({"access_token": "tok", "expires_in": 7200, "account_id": "acc",
+                                  "displayName": "Speler"})
+
+    async def device_auth(req):
+        assert req.headers["Authorization"] == "bearer tok"
+        return web.json_response({"deviceId": "dev", "secret": "sec", "accountId": "acc"})
+
+    async def delete_device(req):
+        calls.append("delete")
+        return web.Response(status=204)
+
+    async def world(req):
+        return web.json_response(WORLD)
+
+    async def query(req):
+        assert req.query["profileId"] == "campaign"
+        return web.json_response({"profileChanges": [{"profile": {"stats": {"attributes": {"level": 5}}}}]})
+
+    async def friendcodes(req):
+        return web.json_response([{"codeId": "AAAA", "codeType": "CodeToken:FounderFriendInvite"}])
+
+    app = web.Application()
+    app.router.add_post("/account/api/oauth/token", oauth)
+    app.router.add_post("/account/api/public/account/acc/deviceAuth", device_auth)
+    app.router.add_delete("/account/api/public/account/acc/deviceAuth/dev", delete_device)
+    app.router.add_get("/fortnite/api/game/v2/world/info", world)
+    app.router.add_post("/fortnite/api/game/v2/profile/acc/client/QueryProfile", query)
+    app.router.add_get("/fortnite/api/game/v2/friendcodes/acc/epic", friendcodes)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    monkeypatch.setattr(epic, "ACCOUNT_URL", f"http://127.0.0.1:{port}/account/api")
+    monkeypatch.setattr(epic, "FORTNITE_URL", f"http://127.0.0.1:{port}/fortnite/api")
+    try:
+        async with aiohttp.ClientSession() as session:
+            client = EpicClient(session)
+            with pytest.raises(EpicError) as ei:
+                await client.create_device_auth("f" * 32)
+            assert ei.value.status == 400
+            auth = await client.create_device_auth(CODE)
+            assert auth == DeviceAuth("acc", "dev", "sec", "Speler")
+
+            fresh = EpicClient(session)  # nieuwe client: moet via device_auth inloggen
+            assert parse_mission_alerts(await fresh.world_info(auth))[0].vbucks == 80
+            assert (await fresh.query_profile(auth, "campaign"))["stats"]["attributes"]["level"] == 5
+            assert parse_friend_codes(await fresh.friend_codes(auth))[0].code == "AAAA"
+            await fresh.delete_device_auth(auth)
+    finally:
+        await runner.cleanup()
+    assert calls == ["oauth:authorization_code", "oauth:authorization_code", "oauth:device_auth", "delete"]
