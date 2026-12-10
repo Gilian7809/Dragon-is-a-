@@ -113,6 +113,9 @@ async def test_epic_client_flow(monkeypatch):
 
     async def device_auth(req):
         assert req.headers["Authorization"] == "bearer tok"
+        if req.content_type != "application/json":  # zoals de echte Epic-server
+            return web.json_response({"errorCode": "errors.com.epicgames.common.unsupported_media_type",
+                                      "errorMessage": "unsupported media type"}, status=415)
         return web.json_response({"deviceId": "dev", "secret": "sec", "accountId": "acc"})
 
     async def delete_device(req):
@@ -124,6 +127,7 @@ async def test_epic_client_flow(monkeypatch):
 
     async def query(req):
         assert req.query["profileId"] == "campaign"
+        assert req.content_type == "application/json"
         return web.json_response({"profileChanges": [{"profile": {"stats": {"attributes": {"level": 5}}}}]})
 
     async def friendcodes(req):

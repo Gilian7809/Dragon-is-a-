@@ -143,6 +143,7 @@ class EpicClient:
         data = await self._request(
             "POST", f"{ACCOUNT_URL}/public/account/{tok.account_id}/deviceAuth",
             headers={"Authorization": f"bearer {tok.access_token}"},
+            json={},  # Epic eist Content-Type: application/json, ook zonder inhoud
         )
         self._tokens[tok.account_id] = tok
         return DeviceAuth(tok.account_id, data["deviceId"], data["secret"], tok.display_name)

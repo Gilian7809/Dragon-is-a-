@@ -79,11 +79,12 @@ class CodeModal(discord.ui.Modal, title="Epic-account koppelen"):
             auth = await self.cog.bot.epic.create_device_auth(code)
         except EpicError as e:
             log.info("Koppelen mislukt voor %s: %s %s", interaction.user.id, e.code, e)
-            await interaction.followup.send(
-                "Koppelen mislukt. De code is waarschijnlijk verlopen (hij werkt maar 5 minuten) "
-                "of al gebruikt. Open de inlogpagina opnieuw voor een nieuwe code.",
-                ephemeral=True,
-            )
+            if e.code and "authorization_code" in e.code:
+                msg = ("Koppelen mislukt: de code is verlopen (hij werkt maar 5 minuten) of al "
+                       "gebruikt. Open de inlogpagina opnieuw voor een nieuwe code.")
+            else:
+                msg = f"Koppelen mislukt: Epic gaf een fout (`{e.code or e.status}`). Probeer het later opnieuw."
+            await interaction.followup.send(msg, ephemeral=True)
             return
         self.cog.save_link(interaction.user.id, auth)
         await interaction.followup.send(

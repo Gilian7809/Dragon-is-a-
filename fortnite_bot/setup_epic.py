@@ -27,7 +27,9 @@ async def link_bot_account() -> None:
         try:
             auth = await EpicClient(session).create_device_auth(code)
         except EpicError as e:
-            print(f"Mislukt: {e} ({e.code}). Codes werken maar 5 minuten; probeer een nieuwe.")
+            hint = (" Codes werken maar 5 minuten en één keer; probeer een nieuwe."
+                    if e.code and "authorization_code" in e.code else "")
+            print(f"Mislukt: {e} ({e.code}).{hint}")
             return
     print(f"\nGekoppeld aan {auth.display_name or auth.account_id}. Zet dit in je .env:\n")
     print(f"EPIC_BOT_ACCOUNT_ID={auth.account_id}")
