@@ -1,6 +1,7 @@
 """Epic-account koppelen en Save the World-commando's."""
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import logging
 import time
@@ -14,6 +15,9 @@ from discord.ext import commands, tasks
 from .epic import (
     DeviceAuth,
     EpicError,
+    building_materials,
+    mask_name,
+    stw_editions,
     MissionAlert,
     extract_code,
     founders_packs,
@@ -257,6 +261,62 @@ class SaveTheWorld(commands.Cog):
             e.add_field(name=theater, value=value, inline=False)
         if not shown:
             e.description = "Geen bijzondere beloningen vandaag. Gebruik `alles: True` voor alles."
+        await interaction.followup.send(embed=e)
+
+    @stw.command(name="info", description="Save the World-overzicht van je account (level, materialen, editie)")
+    async def info(self, interaction: discord.Interaction):
+        auth = await self.require_user_auth(interaction)
+        if not auth:
+            return
+        await interaction.response.defer(thinking=True)
+        try:
+            campaign, common_core = await asyncio.gather(
+                self.bot.epic.query_profile(auth, "campaign"),
+                self.bot.epic.query_profile(auth, "common_core"),
+            )
+        except (EpicError, aiohttp.ClientError, TimeoutError) as e:
+            await self.handle_epic_error(interaction, e, own=True)
+            return
+        try:  # rugzak met materialen; niet erg als dit mislukt
+            mats = building_materials(await self.bot.epic.query_profile(auth, "theater0"))
+        except (EpicError, aiohttp.ClientError, TimeoutError) as e:
+            log.info("theater0 ophalen mislukt: %r", e)
+            mats = None
+
+        s = summarize_campaign(campaign)
+        new_stw, editions = stw_editions(common_core, s.has_stw)
+        yes, no = "✅", "❌"
+
+        e = discord.Embed(
+            title="🛡️ Save the World Information",
+            description=f"Account: **{discord.utils.escape_markdown(mask_name(auth.display_name or '?'))}**",
+            color=discord.Color.purple(),
+        )
+        stats_row = self.storage.get_account_stats(interaction.user.id)
+        fav = stats_row[0].get("favorite") if stats_row else None
+        fav_c = self.bot.api.get_ci(fav) if fav and self.bot.api else None
+        if fav_c and fav_c.icon_url:
+            e.set_thumbnail(url=fav_c.icon_url)
+
+        if s.has_stw:
+            lines = [
+                f"💫 Level: {s.commander_level}",
+                f"📚 Collection Book Level: {s.collection_book_level}",
+                f"🕐 Collected Daily Rewards: {s.daily_reward_days} days",
+            ]
+            if mats:
+                lines += [
+                    f"🪵 Hout: x{mats['wood']}",
+                    f"🧱 Steen: x{mats['stone']}",
+                    f"🔩 Metaal: x{mats['metal']}",
+                ]
+            e.add_field(name="📊 Stats", value="\n".join(lines), inline=False)
+        else:
+            e.add_field(name="📊 Stats", value="Dit account heeft geen Save the World.", inline=False)
+
+        version = [f"New Save The World: {yes if new_stw else no}"]
+        version += [f"{name} {yes if has else no}" for name, has in editions]
+        e.add_field(name="🎮 STW VERSION", value="\n".join(version), inline=False)
         await interaction.followup.send(embed=e)
 
     @stw.command(name="profiel", description="Je Save the World-profiel (gekoppeld account nodig)")

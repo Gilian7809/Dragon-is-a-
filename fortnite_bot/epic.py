@@ -334,6 +334,7 @@ class CampaignSummary:
     schematics: int = 0
     survivors: int = 0
     daily_quests: list[str] = field(default_factory=list)
+    daily_reward_days: int = 0
 
 
 def summarize_campaign(profile: dict) -> CampaignSummary:
@@ -348,6 +349,7 @@ def summarize_campaign(profile: dict) -> CampaignSummary:
             (attrs.get("collection_book") or {}).get("maxBookXpLevelAchieved") or 0
         ),
         research={k: int(v) for k, v in (attrs.get("research_levels") or {}).items()},
+        daily_reward_days=int((attrs.get("daily_rewards") or {}).get("totalDaysLoggedIn") or 0),
     )
     for it in items.values():
         tid = (it.get("templateId") or "").lower()
@@ -360,6 +362,30 @@ def summarize_campaign(profile: dict) -> CampaignSummary:
         elif tid.startswith("quest:daily_") and (it.get("attributes") or {}).get("quest_state") == "Active":
             s.daily_quests.append(tid.split(":", 1)[1].removeprefix("daily_").replace("_", " "))
     return s
+
+
+MATERIALS = {
+    "worlditem:wooditemdata": "wood",
+    "worlditem:stoneitemdata": "stone",
+    "worlditem:metalitemdata": "metal",
+}
+
+
+def building_materials(theater0: dict) -> dict[str, int]:
+    """Hout, steen en metaal in je STW-rugzak (theater0-profiel)."""
+    mats = {"wood": 0, "stone": 0, "metal": 0}
+    for it in (theater0.get("items") or {}).values():
+        key = MATERIALS.get((it.get("templateId") or "").lower())
+        if key:
+            mats[key] += int(it.get("quantity") or 0)
+    return mats
+
+
+def mask_name(name: str) -> str:
+    """'Speler123' -> 'S*******3', zodat de naam niet zomaar openbaar te zien is."""
+    if len(name) <= 2:
+        return name[:1] + "*" * (len(name) - 1)
+    return name[0] + "*" * (len(name) - 2) + name[-1]
 
 
 # ---------- Battle Royale-locker ----------
@@ -429,6 +455,24 @@ def founders_packs(common_core: dict) -> list[str]:
         if name and name not in found:
             found.append(name)
     return found
+
+
+FOUNDERS_EDITIONS = [
+    ("token:founderspack_1", "Standard Edition"),
+    ("token:founderspack_2", "Deluxe Edition"),
+    ("token:founderspack_3", "Super Deluxe Edition"),
+    ("token:founderspack_4", "Limited Edition"),
+    ("token:founderspack_5", "Ultimate Edition"),
+]
+
+
+def stw_editions(common_core: dict, has_campaign: bool) -> tuple[bool, list[tuple[str, bool]]]:
+    """(STW gekocht na de founders-periode, [(editie, heeft hij)])."""
+    tokens = {(it.get("templateId") or "").lower() for it in (common_core.get("items") or {}).values()}
+    editions = [(name, tid in tokens) for tid, name in FOUNDERS_EDITIONS]
+    owns_stw = has_campaign or "token:campaignaccess" in tokens
+    new_stw = owns_stw and not any(has for _, has in editions)
+    return new_stw, editions
 
 
 @dataclass

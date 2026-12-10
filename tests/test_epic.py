@@ -199,3 +199,28 @@ def test_account_stats_and_favorite():
     assert favorite_outfit({"stats": {"attributes": {"favorite_character": "guid1"}},
                             "items": {"guid1": {"templateId": "AthenaCharacter:cid_x"}}}) == "cid_x"
     assert favorite_outfit({}) is None
+
+
+def test_stw_info_helpers():
+    from fortnite_bot.epic import building_materials, mask_name, stw_editions
+
+    assert summarize_campaign({"stats": {"attributes": {
+        "level": 205, "daily_rewards": {"totalDaysLoggedIn": 88}}}}).daily_reward_days == 88
+
+    mats = building_materials({"items": {
+        "a": {"templateId": "WorldItem:WoodItemData", "quantity": 5000},
+        "b": {"templateId": "WorldItem:StoneItemData", "quantity": 3000},
+        "c": {"templateId": "WorldItem:StoneItemData", "quantity": 2000},
+        "d": {"templateId": "Ingredient:Ingredient_Nuts_Bolts", "quantity": 99},
+    }})
+    assert mats == {"wood": 5000, "stone": 5000, "metal": 0}
+
+    assert mask_name("Speler123") == "S*******3"
+    assert mask_name("Yo") == "Y*"
+
+    new, eds = stw_editions({"items": {"x": {"templateId": "Token:campaignaccess"}}}, has_campaign=False)
+    assert new and not any(h for _, h in eds)
+    new, eds = stw_editions({"items": {"x": {"templateId": "Token:FoundersPack_2"}}}, has_campaign=True)
+    assert not new and dict(eds)["Deluxe Edition"] and not dict(eds)["Ultimate Edition"]
+    new, _ = stw_editions({}, has_campaign=False)
+    assert not new  # geen STW
