@@ -1,0 +1,130 @@
+"""Tests met nepdata in het formaat van fortnite-api.com (geen netwerk nodig)."""
+from pathlib import Path
+
+from PIL import Image, ImageDraw
+
+from fortnite_bot import prices
+from fortnite_bot.api import FortniteAPI
+from fortnite_bot.models import Cosmetic, Shop
+from fortnite_bot.render import Tile, render_grid, sort_key
+from fortnite_bot.storage import Storage
+
+
+def raw(id, name, type_, rarity, shop_history=None, series=None):
+    d = {
+        "id": id,
+        "name": name,
+        "description": f"Beschrijving van {name}",
+        "type": {"value": type_, "displayValue": type_.capitalize()},
+        "rarity": {"value": rarity, "displayValue": rarity.capitalize()},
+        "images": {"icon": f"https://example.invalid/{id}.png"},
+        "introduction": {"text": "Introduced in Chapter 1, Season 1."},
+        "shopHistory": shop_history,
+    }
+    if series:
+        d["series"] = {"value": series, "colors": ["5cf2f3ff", "1d5e75ff"]}
+    return d
+
+
+RAW = [
+    raw("CID_028", "Renegade Raider", "outfit", "rare", ["2017-11-01T00:00:00Z"]),
+    raw("CID_035", "Black Knight", "outfit", "legendary"),  # Battle Pass
+    raw("CID_ICON", "Ninja", "outfit", "icon", ["2020-01-17T00:00:00Z"], series="Icon Series"),
+    raw("BID_001", "Raider's Revenge Bag", "backpack", "rare", ["2017-11-01T00:00:00Z"]),
+    raw("Pickaxe_Lockjaw", "Raider's Revenge", "pickaxe", "epic", ["2018-01-01T00:00:00Z"]),
+    raw("EID_Floss", "Floss", "emote", "rare"),
+    raw("EID_Orange", "Orange Justice", "emote", "uncommon"),
+    raw("Glider_Mako", "Mako", "glider", "uncommon", ["2018-02-01T00:00:00Z"]),
+    raw("CID_MYTH", "Midas", "outfit", "mythic", ["2023-01-01T00:00:00Z"]),
+]
+
+
+def make_api(tmp_path: Path) -> FortniteAPI:
+    api = FortniteAPI(session=None, cache_dir=tmp_path)  # type: ignore[arg-type]
+    api.set_cosmetics(RAW)
+    return api
+
+
+def test_parse_and_search(tmp_path):
+    api = make_api(tmp_path)
+    assert len(api.cosmetics) == len(RAW)
+    assert api.search("renegade")[0].id == "CID_028"
+    # namen die beginnen met de zoekterm eerst, daarbinnen outfits eerst
+    hits = [c.name for c in api.search("raider")]
+    assert hits[:2] == ["Raider's Revenge", "Raider's Revenge Bag"]
+    assert "Renegade Raider" in hits
+    assert api.resolve("CID_035").name == "Black Knight"
+    assert api.resolve("blak knight").id == "CID_035"  # typfout via difflib
+    assert api.resolve("bestaat niet echt") is None
+
+
+def test_prices(tmp_path):
+    api = make_api(tmp_path)
+    s = Storage(":memory:")
+    p = lambda i: prices.price_for(api.get(i), s)  # noqa: E731
+    assert p("CID_028") == prices.Price(1200, "estimate")
+    assert p("CID_035") == prices.Price(None, "unavailable")  # nooit in de shop
+    assert p("CID_ICON").amount == 1500  # series -> epic-tier
+    assert p("CID_MYTH").amount == 2000  # mythic -> legendary-tier
+    assert p("BID_001").text == "Inbegrepen"
+    assert p("CID_028").text == "~1.200"
+
+    shop = Shop.from_api({
+        "date": "2026-12-10T00:00:00Z",
+        "entries": [
+            {"regularPrice": 1500, "finalPrice": 1200, "brItems": [RAW[0], RAW[3]]},
+            {"regularPrice": 2500, "finalPrice": 2000, "bundle": {"name": "Set"}, "brItems": [RAW[4], RAW[7]]},
+            {"regularPrice": 1500, "finalPrice": 1500, "tracks": [{"id": "x"}]},  # jam track: overgeslagen
+        ],
+    })
+    assert len(shop.entries) == 2
+    assert prices.record_shop(shop, s) == 1
+    assert p("CID_028") == prices.Price(1500, "shop")
+    assert p("BID_001") == prices.Price(0, "shop")
+    assert p("Pickaxe_Lockjaw").kind == "estimate"  # bundel telt niet
+    assert prices.total_value([p("CID_028"), p("CID_035"), p("Pickaxe_Lockjaw")]) == 1500 + 1200
+
+
+def test_old_shop_format():
+    shop = Shop.from_api({"date": "d", "featured": {"entries": [{"regularPrice": 800, "items": [RAW[5]]}]}})
+    assert shop.entries[0].items[0].name == "Floss"
+
+
+def test_storage():
+    s = Storage(":memory:")
+    assert s.add_items(1, ["a", "b", "a"]) == 2
+    assert s.add_items(1, ["a"]) == 0
+    assert s.get_locker(1) == ["a", "b"]
+    assert s.get_locker(2) == []
+    assert s.remove_item(1, "a") and not s.remove_item(1, "a")
+    assert s.clear_locker(1) == 1
+
+
+def fake_icon(text: str) -> Image.Image:
+    img = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.ellipse((70, 30, 186, 146), fill=(240, 200, 170, 255))
+    d.rectangle((60, 150, 196, 256), fill=(60, 60, 90, 255))
+    d.text((128, 88), text[:2].upper(), fill="black", anchor="mm")
+    return img
+
+
+def test_render_locker(tmp_path):
+    api = make_api(tmp_path)
+    s = Storage(":memory:")
+    cs = sorted(api.cosmetics.values(), key=sort_key)
+    tiles = [Tile(c, prices.price_for(c, s), fake_icon(c.name) if i % 4 else None) for i, c in enumerate(cs)]
+    total = prices.total_value([t.price for t in tiles])
+    buf, ext = render_grid("LOCKER VAN TESTER", tiles, subtitle="testje", total_value=total)
+    assert ext == "png"
+    img = Image.open(buf)
+    assert img.width >= 900 and img.height > 300
+    out = Path(__file__).parent / "output"
+    out.mkdir(exist_ok=True)
+    img.save(out / "locker_voorbeeld.png")
+
+
+def test_render_many_tiles():
+    c = Cosmetic.from_api(RAW[0])
+    buf, _ = render_grid("VEEL", [Tile(c, prices.Price(1200, "shop"))] * 250)
+    assert Image.open(buf).width > 1000
