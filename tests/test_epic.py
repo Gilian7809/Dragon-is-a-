@@ -8,7 +8,7 @@ from aiohttp import web
 from fortnite_bot import epic
 from fortnite_bot.epic import (
     DeviceAuth, EpicClient, EpicError, Vault, extract_code, founders_packs,
-    mission_type, parse_friend_codes, parse_mission_alerts, reward_name, summarize_campaign,
+    locker_item_ids, mission_type, parse_friend_codes, parse_mission_alerts, reward_name, summarize_campaign,
 )
 from fortnite_bot.storage import Storage
 
@@ -126,8 +126,11 @@ async def test_epic_client_flow(monkeypatch):
         return web.json_response(WORLD)
 
     async def query(req):
-        assert req.query["profileId"] == "campaign"
         assert req.content_type == "application/json"
+        if req.query["profileId"] == "athena":
+            return web.json_response({"profileChanges": [{"profile": {"items": {
+                "x": {"templateId": "AthenaCharacter:cid_028"}}}}]})
+        assert req.query["profileId"] == "campaign"
         return web.json_response({"profileChanges": [{"profile": {"stats": {"attributes": {"level": 5}}}}]})
 
     async def friendcodes(req):
@@ -163,6 +166,7 @@ async def test_epic_client_flow(monkeypatch):
             fresh = EpicClient(session)  # nieuwe client: moet via device_auth inloggen
             assert parse_mission_alerts(await fresh.world_info(auth))[0].vbucks == 80
             assert (await fresh.query_profile(auth, "campaign"))["stats"]["attributes"]["level"] == 5
+            assert locker_item_ids(await fresh.query_profile(auth, "athena")) == ["cid_028"]
             codes = parse_friend_codes(await fresh.all_friend_codes(auth))
             assert [(c.code, c.platform) for c in codes] == [("AAAA", "epic"), ("XBOX1", "xbox")]
             await fresh.delete_device_auth(auth)

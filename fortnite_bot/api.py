@@ -19,6 +19,7 @@ log = logging.getLogger(__name__)
 
 BASE_URL = "https://fortnite-api.com"
 COSMETICS_MAX_AGE = 6 * 3600  # seconden
+ICON_SIZE = 256  # pixels; tegels zijn maximaal 200
 
 
 class FortniteAPIError(Exception):
@@ -40,6 +41,7 @@ class FortniteAPI:
         self.image_dir = cache_dir / "images"
         self.image_dir.mkdir(parents=True, exist_ok=True)
         self.cosmetics: dict[str, Cosmetic] = {}
+        self._by_lower: dict[str, Cosmetic] = {}
         self._loaded_at = 0.0
         self._image_sem = asyncio.Semaphore(16)
 
@@ -63,6 +65,7 @@ class FortniteAPI:
             except (KeyError, TypeError):
                 continue
             self.cosmetics[c.id] = c
+        self._by_lower = {cid.lower(): c for cid, c in self.cosmetics.items()}
 
     async def load_cosmetics(self, force: bool = False) -> None:
         cache_file = self.cache_dir / f"cosmetics_{self.language}.json"
@@ -88,6 +91,10 @@ class FortniteAPI:
 
     def get(self, cosmetic_id: str) -> Cosmetic | None:
         return self.cosmetics.get(cosmetic_id)
+
+    def get_ci(self, cosmetic_id: str) -> Cosmetic | None:
+        """Zoek op ID zonder op hoofdletters te letten (Epic gebruikt kleine letters)."""
+        return self._by_lower.get(cosmetic_id.lower())
 
     def search(self, query: str, limit: int = 25) -> list[Cosmetic]:
         q = query.strip().lower()
@@ -141,8 +148,14 @@ class FortniteAPI:
                     ) as resp:
                         if resp.status != 200:
                             return None
-                        path.write_bytes(await resp.read())
+                        raw = await resp.read()
                 except (aiohttp.ClientError, asyncio.TimeoutError):
+                    return None
+                try:  # verkleind opslaan: scheelt veel schijfruimte en geheugen
+                    img = Image.open(BytesIO(raw)).convert("RGBA")
+                    img.thumbnail((ICON_SIZE, ICON_SIZE), Image.LANCZOS)
+                    img.save(path, "PNG")
+                except OSError:
                     return None
         try:
             img = Image.open(BytesIO(path.read_bytes()))

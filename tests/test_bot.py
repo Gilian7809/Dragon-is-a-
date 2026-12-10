@@ -130,3 +130,42 @@ def test_render_many_tiles():
     c = Cosmetic.from_api(RAW[0])
     buf, _ = render_grid("VEEL", [Tile(c, prices.Price(1200, "shop"))] * 250)
     assert Image.open(buf).width > 1000
+
+
+def test_locker_sync_and_split(tmp_path):
+    from fortnite_bot.bot import LOCKER_CHUNK, split_locker
+    from fortnite_bot.epic import locker_item_ids
+
+    api = make_api(tmp_path)
+    athena = {"items": {
+        "a": {"templateId": "AthenaCharacter:cid_028"},       # kleine letters zoals Epic
+        "b": {"templateId": "AthenaDance:eid_floss"},
+        "c": {"templateId": "Quest:quest_xyz"},               # geen cosmetic
+        "d": {"templateId": "AthenaCharacter:cid_onbekend"},  # niet in de lijst
+    }}
+    ids = locker_item_ids(athena)
+    assert ids == ["cid_028", "eid_floss", "cid_onbekend"]
+    found = [c.id for c in map(api.get_ci, ids) if c]
+    assert found == ["CID_028", "EID_Floss"]
+
+    s = Storage(":memory:")
+    s.add_items(1, ["oud"])
+    assert s.replace_locker(1, found) == 2
+    assert s.get_locker(1) == found
+
+    # klein: één afbeelding
+    assert len(split_locker(list(api.cosmetics.values()))) == 1
+    # groot: per soort, grote soort in delen
+    outfit, emote = Cosmetic.from_api(RAW[0]), Cosmetic.from_api(RAW[5])
+    big = [outfit] * 650 + [emote] * 40
+    groups = split_locker(big)
+    assert [(label, len(items)) for label, items in groups] == [
+        ("OUTFIT (1/3)", LOCKER_CHUNK), ("OUTFIT (2/3)", LOCKER_CHUNK), ("OUTFIT (3/3)", 50), ("EMOTE", 40)]
+
+
+def test_render_full_chunk_fits_discord():
+    """300 tegels met plaatjes moeten onder Discords limiet van 10 MB blijven."""
+    cs = [Cosmetic.from_api(r) for r in RAW]
+    tiles = [Tile(cs[i % len(cs)], prices.Price(1500, "shop"), fake_icon(str(i))) for i in range(300)]
+    buf, ext = render_grid("LOCKER VAN TESTER · OUTFIT (1/3)", tiles, subtitle="300 Outfit", total_value=450000)
+    assert buf.getbuffer().nbytes < 10 * 1024 * 1024, (ext, buf.getbuffer().nbytes)

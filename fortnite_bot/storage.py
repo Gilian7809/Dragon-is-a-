@@ -57,6 +57,10 @@ class Storage:
         self.db.commit()
         return cur.rowcount
 
+    def replace_locker(self, user_id: int, cosmetic_ids: list[str]) -> int:
+        self.db.execute("DELETE FROM locker WHERE user_id = ?", (user_id,))
+        return self.add_items(user_id, cosmetic_ids)
+
     def remove_item(self, user_id: int, cosmetic_id: str) -> bool:
         cur = self.db.execute(
             "DELETE FROM locker WHERE user_id = ? AND cosmetic_id = ?", (user_id, cosmetic_id)

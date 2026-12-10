@@ -362,6 +362,17 @@ def summarize_campaign(profile: dict) -> CampaignSummary:
     return s
 
 
+# ---------- Battle Royale-locker ----------
+def locker_item_ids(athena: dict) -> list[str]:
+    """Cosmetic-ID's uit het athena-profiel, bv. 'AthenaCharacter:CID_028_...' -> 'CID_028_...'."""
+    ids = []
+    for it in (athena.get("items") or {}).values():
+        kind, _, cid = (it.get("templateId") or "").partition(":")
+        if kind.startswith("Athena") and cid:
+            ids.append(cid)
+    return ids
+
+
 # ---------- Founders ----------
 FOUNDERS_PACKS = {
     "token:founderspack_1": "Standard Founder's Pack",

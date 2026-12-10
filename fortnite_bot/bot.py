@@ -1,6 +1,7 @@
 """De Discord-bot: slash commands voor items, de shop en lockers."""
 from __future__ import annotations
 
+import itertools
 import logging
 import os
 import time
@@ -14,7 +15,7 @@ from discord.ext import commands, tasks
 
 from . import prices
 from .api import FortniteAPI, FortniteAPIError
-from .epic import DeviceAuth, EpicClient, Vault
+from .epic import DeviceAuth, EpicClient, EpicError, Vault, locker_item_ids
 from .models import Cosmetic
 from .render import RARITY_COLORS, Tile, render_grid, sort_key
 from .storage import Storage
@@ -337,32 +338,84 @@ class Fortnite(commands.Cog):
         if not cosmetics:
             who = "Je locker" if user == interaction.user else f"De locker van {user.display_name}"
             await interaction.response.send_message(
-                f"{who} is leeg. Voeg items toe met `/locker toevoegen` of `/locker importeren`.",
+                f"{who} is leeg. Haal je echte locker op met `/locker synchroniseren`, of voeg items toe "
+                "met `/locker toevoegen`.",
                 ephemeral=True,
             )
             return
         await interaction.response.defer(thinking=True)
         cosmetics.sort(key=sort_key)
-        tiles = [Tile(c, prices.price_for(c, self.storage)) for c in cosmetics]
-        total = prices.total_value([t.price for t in tiles])
-        icons = await self.api.fetch_icons(cosmetics)
-        for t, icon in zip(tiles, icons):
-            t.icon = icon
+        all_prices = [prices.price_for(c, self.storage) for c in cosmetics]
+        total = prices.total_value(all_prices)
+        estimated = sum(1 for p in all_prices if p.kind == "estimate")
+        name = user.display_name.upper()
+        groups = split_locker(cosmetics)
 
+        summary = f"**{len(cosmetics)} items** · totale waarde **{total:,} V-bucks**".replace(",", ".")
+        if estimated:
+            summary += f"\n-# ~ = geschatte prijs ({estimated} items)"
+        if len(groups) > 1:
+            summary += f"\n-# Verdeeld over {len(groups)} afbeeldingen"
+
+        for i, (label, chunk) in enumerate(groups):
+            tiles = [Tile(c, prices.price_for(c, self.storage)) for c in chunk]
+            for t, icon in zip(tiles, await self.api.fetch_icons(chunk)):
+                t.icon = icon
+            title = f"LOCKER VAN {name}" + (f" · {label}" if label else "")
+            counts: dict[str, int] = {}
+            for c in chunk:
+                counts[c.type_display] = counts.get(c.type_display, 0) + 1
+            subtitle = " · ".join(f"{n} {t}" for t, n in counts.items())
+            value = prices.total_value([t.price for t in tiles])
+            buf, ext = await self.bot.loop.run_in_executor(
+                None, lambda: render_grid(title, tiles, subtitle=subtitle, total_value=value)
+            )
+            await interaction.followup.send(
+                summary if i == 0 else "", file=discord.File(buf, f"locker_{i + 1}.{ext}")
+            )
+
+    @locker.command(name="synchroniseren", description="Haal je echte locker op van je gekoppelde Epic-account")
+    async def locker_sync(self, interaction: discord.Interaction):
+        stw = self.bot.get_cog("SaveTheWorld")
+        auth = await stw.require_user_auth(interaction)
+        if not auth:
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            athena = await self.bot.epic.query_profile(auth, "athena")
+        except (EpicError, aiohttp.ClientError, TimeoutError) as e:
+            await stw.handle_epic_error(interaction, e, own=True)
+            return
+        found = [c for c in map(self.api.get_ci, locker_item_ids(athena)) if c]
+        unique = list({c.id: c for c in found}.values())
+        self.storage.replace_locker(interaction.user.id, [c.id for c in unique])
         counts: dict[str, int] = {}
-        for c in cosmetics:
+        for c in unique:
             counts[c.type_display] = counts.get(c.type_display, 0) + 1
-        subtitle = " · ".join(f"{n} {t}" for t, n in counts.items())
-        title = f"LOCKER VAN {user.display_name.upper()}"
-        buf, ext = await self.bot.loop.run_in_executor(
-            None, lambda: render_grid(title, tiles, subtitle=subtitle, total_value=total)
-        )
-        estimated = sum(1 for t in tiles if t.price.kind == "estimate")
-        note = f"\n-# ~ = geschatte prijs ({estimated} items)" if estimated else ""
+        top = sorted(counts.items(), key=lambda kv: -kv[1])[:8]
         await interaction.followup.send(
-            f"**{len(cosmetics)} items** · totale waarde **{total:,} V-bucks**".replace(",", ".") + note,
-            file=discord.File(buf, f"locker.{ext}"),
+            f"✅ Locker van **{auth.display_name}** gesynchroniseerd: **{len(unique)} items**.\n"
+            + " · ".join(f"{n} {t}" for t, n in top)
+            + "\nBekijk hem met `/locker toon`.",
+            ephemeral=True,
         )
+
+
+LOCKER_CHUNK = 300  # max. tegels per afbeelding
+
+
+def split_locker(cosmetics: list[Cosmetic]) -> list[tuple[str, list[Cosmetic]]]:
+    """Kleine locker: één afbeelding. Grote locker: per soort, en grote soorten in delen."""
+    if len(cosmetics) <= LOCKER_CHUNK:
+        return [("", cosmetics)]
+    groups: list[tuple[str, list[Cosmetic]]] = []
+    for _, items in itertools.groupby(cosmetics, key=lambda c: c.type):
+        items = list(items)
+        label = items[0].type_display.upper()
+        parts = [items[i:i + LOCKER_CHUNK] for i in range(0, len(items), LOCKER_CHUNK)]
+        for n, part in enumerate(parts, 1):
+            groups.append((label + (f" ({n}/{len(parts)})" if len(parts) > 1 else ""), part))
+    return groups
 
 
 def main() -> None:
