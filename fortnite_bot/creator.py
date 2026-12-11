@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 import aiohttp
@@ -35,6 +35,7 @@ POINT = "🎟️"  # supporterpunt
 def nl(n: int) -> str:
     return f"{n:,}".replace(",", ".")
 POLL_MINUTES = 5
+REFUND_WINDOW_DAYS = 31  # Epic: terugsturen kan tot 30 dagen na aankoop
 
 
 def code_matches(current: str | None, code: str) -> bool:
@@ -58,9 +59,33 @@ def new_supported_purchases(
     since = affiliate_set_time(common_core)
     new = [
         p for p in all_p
-        if p.id not in seen and p.vbucks > 0 and (since is None or p.date is None or p.date >= since)
+        if p.id not in seen and p.vbucks > 0 and not p.refunded
+        and (since is None or p.date is None or p.date >= since)
     ]
     return new, ids
+
+
+def refunded_purchases(
+    common_core: dict, counted: list[tuple[str, int, datetime | None]]
+) -> list[str]:
+    """Welke getelde aankopen zijn teruggestuurd?
+
+    - Epic zet een refundDate bij de aankoop, of
+    - de aankoop is helemaal uit de geschiedenis verdwenen ("ongedaan maken"). Dat telt alleen als
+      er nog oudere aankopen in de geschiedenis staan, zodat een ingekorte lijst geen vals alarm geeft.
+    """
+    history = {p.id: p for p in purchases(common_core)}
+    dates = [p.date for p in history.values() if p.date]
+    oldest = min(dates) if dates else None
+    out = []
+    for pid, _, date in counted:
+        p = history.get(pid)
+        if p is not None:
+            if p.refunded:
+                out.append(pid)
+        elif oldest is not None and date is not None and date > oldest:
+            out.append(pid)
+    return out
 
 
 class CreatorCode(commands.Cog):
@@ -129,6 +154,18 @@ class CreatorCode(commands.Cog):
         e = discord.Embed(description=text, color=SAC_COLOR, timestamp=purchase.date)
         await channel.send(embed=e, allowed_mentions=discord.AllowedMentions(users=True))
 
+    async def announce_refund(self, user_id: int, vbucks: int, lost: int, balance: int) -> None:
+        channel = self.bot.get_channel(self.channel_id)
+        if not hasattr(channel, "send"):
+            return
+        text = (f"↩️ <@{user_id}> heeft een aankoop van **{nl(vbucks)}** {self.bot.vbucks_emoji()} "
+                f"teruggestuurd. Die telt niet meer mee.\n\n"
+                f"{POINT} **−{lost}** punten · saldo: **{balance}** {POINT}")
+        if balance < 0:
+            text += "\n-# Negatief saldo: eerder ingewisselde punten worden eerst weer aangevuld."
+        e = discord.Embed(description=text, color=discord.Color.orange())
+        await channel.send(embed=e, allowed_mentions=discord.AllowedMentions(users=False))
+
     async def check_user(self, user_id: int) -> None:
         state = self.storage.sac_get(user_id)
         auth = self.permanent_auth(user_id)
@@ -155,37 +192,54 @@ class CreatorCode(commands.Cog):
         self.storage.sac_update(user_id, ids)
         for p in sorted(new, key=lambda p: p.date.timestamp() if p.date else 0):
             _, before = self.storage.sac_points(user_id, per)
-            self.storage.sac_update(user_id, ids, add_total=p.vbucks)  # eerst tellen: nooit dubbel
+            if not self.storage.sac_count_purchase(user_id, p.id, p.vbucks, p.date):  # eerst tellen: nooit dubbel
+                continue
             _, after = self.storage.sac_points(user_id, per)
             await self.announce(user_id, auth, p, gained=after - before, balance=after)
-        if new:
-            await self.sync_roles(user_id)
+
+        # Teruggestuurde aankopen weer aftrekken
+        since = datetime.now(timezone.utc) - timedelta(days=REFUND_WINDOW_DAYS)
+        refunded = refunded_purchases(cc, self.storage.sac_counted(user_id, since))
+        for pid in refunded:
+            _, before = self.storage.sac_points(user_id, per)
+            vbucks = self.storage.sac_refund(user_id, pid)
+            if vbucks:
+                _, after = self.storage.sac_points(user_id, per)
+                await self.announce_refund(user_id, vbucks, lost=before - after, balance=after)
+        if new or refunded:
+            await self.sync_roles(user_id, remove=bool(refunded))
 
     # ---------- rangen (rollen) ----------
     def reached_tiers(self, total: int) -> list[tuple[int, int]]:
         return [(amount, role_id) for amount, role_id in self.bot.config.support_tiers if total >= amount]
 
-    async def sync_roles(self, user_id: int) -> None:
-        """Geef alle supporter-rollen die iemand met zijn totaal heeft gehaald (nooit afpakken)."""
+    async def sync_roles(self, user_id: int, remove: bool = False) -> None:
+        """Geef de supporter-rollen die iemand met zijn totaal heeft gehaald. Met remove=True
+        (na een teruggestuurde aankoop) worden rollen die niet meer gehaald zijn weer afgepakt."""
         total, _ = self.storage.sac_points(user_id, self.bot.config.points_per_vbucks)
         reached = {role_id for _, role_id in self.reached_tiers(total)}
-        if not reached:
+        not_reached = {rid for _, rid in self.bot.config.support_tiers} - reached
+        if not reached and not remove:
             return
         for guild in self.bot.guilds:
-            roles = [r for rid in reached if (r := guild.get_role(rid))]
-            if not roles:
+            give = [r for rid in reached if (r := guild.get_role(rid))]
+            take = [r for rid in not_reached if (r := guild.get_role(rid))] if remove else []
+            if not give and not take:
                 continue
             try:
                 member = guild.get_member(user_id) or await guild.fetch_member(user_id)
             except (discord.NotFound, discord.HTTPException):
                 continue
-            missing = [r for r in roles if r not in member.roles]
-            if missing:
-                try:
+            missing = [r for r in give if r not in member.roles]
+            extra = [r for r in take if r in member.roles]
+            try:
+                if missing:
                     await member.add_roles(*missing, reason=f"Supporter van code {self.code}")
-                except discord.Forbidden:
-                    log.warning("Geen recht om supporter-rollen te geven in %s (Rollen beheren + rolvolgorde)",
-                                guild.name)
+                if extra:
+                    await member.remove_roles(*extra, reason="Aankoop teruggestuurd: rang niet meer gehaald")
+            except discord.Forbidden:
+                log.warning("Geen recht om supporter-rollen te beheren in %s (Rollen beheren + rolvolgorde)",
+                            guild.name)
 
     def status_embed(self, user: discord.abc.User, current_code: str | None, opted_in: bool) -> discord.Embed:
         cfg = self.bot.config

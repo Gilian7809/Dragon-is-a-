@@ -543,6 +543,7 @@ class Purchase:
     vbucks: int
     items: list[str]  # templateIds, bv. "AthenaCharacter:cid_028"
     gift_to: str | None = None  # account-ID van de ontvanger
+    refunded: bool = False  # teruggestuurd (refund / "ongedaan maken")
 
 
 def creator_code(common_core: dict) -> str | None:
@@ -564,6 +565,8 @@ def purchases(common_core: dict) -> list[Purchase]:
             date=_parse_time(p.get("purchaseDate")),
             vbucks=int(p.get("totalMtxPaid") or 0),
             items=[i.get("itemType", "") for i in p.get("lootResult") or [] if i.get("itemType")],
+            # Let op: "freeRefundEligible" betekent alleen dat het nog KAN, niet dat het gebeurd is
+            refunded=bool(p.get("refundDate") or p.get("refunded")),
         ))
     # Cadeaus staan apart. Het precieze formaat is niet officieel gedocumenteerd; we lezen
     # wat er is en slaan over wat ontbreekt.

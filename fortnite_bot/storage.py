@@ -50,6 +50,14 @@ CREATE TABLE IF NOT EXISTS sac_watch (
     points_spent INTEGER NOT NULL DEFAULT 0,  -- ingewisselde punten
     points_bonus INTEGER NOT NULL DEFAULT 0   -- handmatig door de eigenaar gegeven/afgepakt
 );
+CREATE TABLE IF NOT EXISTS sac_purchases (
+    user_id      INTEGER NOT NULL,
+    purchase_id  TEXT NOT NULL,
+    vbucks       INTEGER NOT NULL,
+    purchased_at TEXT,              -- ISO-tijd van de aankoop (kan ontbreken)
+    refunded_at  TEXT,              -- gezet zodra de bot ziet dat hij is teruggestuurd
+    PRIMARY KEY (user_id, purchase_id)
+);
 CREATE TABLE IF NOT EXISTS wishlist (
     user_id     INTEGER NOT NULL,
     cosmetic_id TEXT    NOT NULL,
@@ -228,7 +236,8 @@ class Storage:
         if not row:
             return 0, 0
         total, bonus, spent = row
-        return total, max(0, total // per_point + bonus - spent)
+        # Kan negatief worden als iemand punten uitgaf en daarna een aankoop terugstuurde
+        return total, total // per_point + bonus - spent
 
     def sac_spend_points(self, user_id: int, amount: int, per_point: int) -> bool:
         """Punten afschrijven als het saldo genoeg is (in één keer, dus niet dubbel uit te geven)."""
@@ -255,6 +264,43 @@ class Storage:
             (json.dumps(seen[-500:]), add_total, user_id),
         )
         self.db.commit()
+
+    def sac_count_purchase(self, user_id: int, purchase_id: str, vbucks: int,
+                           purchased_at: datetime | None) -> bool:
+        """Aankoop optellen bij het totaal. False als hij al geteld was (nooit dubbel)."""
+        cur = self.db.execute(
+            "INSERT OR IGNORE INTO sac_purchases (user_id, purchase_id, vbucks, purchased_at) VALUES (?, ?, ?, ?)",
+            (user_id, purchase_id, vbucks, purchased_at.isoformat() if purchased_at else None),
+        )
+        if cur.rowcount:
+            self.db.execute("UPDATE sac_watch SET total = total + ? WHERE user_id = ?", (vbucks, user_id))
+        self.db.commit()
+        return cur.rowcount > 0
+
+    def sac_counted(self, user_id: int, since: datetime) -> list[tuple[str, int, datetime | None]]:
+        """Getelde, nog niet teruggestuurde aankopen sinds `since`: (id, V-bucks, datum)."""
+        rows = self.db.execute(
+            "SELECT purchase_id, vbucks, purchased_at FROM sac_purchases "
+            "WHERE user_id = ? AND refunded_at IS NULL AND (purchased_at IS NULL OR purchased_at >= ?)",
+            (user_id, since.isoformat()),
+        ).fetchall()
+        return [(pid, vb, datetime.fromisoformat(at) if at else None) for pid, vb, at in rows]
+
+    def sac_refund(self, user_id: int, purchase_id: str) -> int:
+        """Aankoop als teruggestuurd markeren en van het totaal aftrekken. Geeft de V-bucks terug (0 = al gedaan)."""
+        row = self.db.execute(
+            "SELECT vbucks FROM sac_purchases WHERE user_id = ? AND purchase_id = ? AND refunded_at IS NULL",
+            (user_id, purchase_id),
+        ).fetchone()
+        if not row:
+            return 0
+        self.db.execute(
+            "UPDATE sac_purchases SET refunded_at = ? WHERE user_id = ? AND purchase_id = ?",
+            (datetime.now(timezone.utc).isoformat(), user_id, purchase_id),
+        )
+        self.db.execute("UPDATE sac_watch SET total = MAX(0, total - ?) WHERE user_id = ?", (row[0], user_id))
+        self.db.commit()
+        return row[0]
 
     def sac_top(self, limit: int = 10) -> list[tuple[int, int]]:
         return self.db.execute(

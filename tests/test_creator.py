@@ -114,6 +114,40 @@ async def test_poll_announces_only_new(tmp_path: Path):
     await cog.check_user(7)
     assert len(sent) == 2  # niets dubbel
 
+    # Recente aankoop die daarna wordt teruggestuurd: punten, totaal en rang gaan terug
+    from datetime import datetime, timedelta, timezone
+
+    role = SimpleNamespace(id=555)
+    member = SimpleNamespace(roles=[])
+
+    async def add_roles(*r, reason=None):
+        member.roles += list(r)
+
+    async def remove_roles(*r, reason=None):
+        member.roles = [x for x in member.roles if x not in r]
+
+    member.add_roles, member.remove_roles = add_roles, remove_roles
+    bot.guilds = [SimpleNamespace(get_role=lambda rid: role if rid == 555 else None,
+                                  get_member=lambda uid: member, name="Test")]
+    bot.config.support_tiers = [(2500, 555)]
+
+    recent = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat().replace("+00:00", "Z")
+    skin = buy("p3", recent, 1500, "AthenaCharacter:cid_028")
+    base = profile["data"]["stats"]["attributes"]["mtx_purchase_history"]["purchases"]
+    base.append(skin)
+    await cog.check_user(7)
+    assert len(sent) == 3 and "+15** punten · saldo: **32**" in sent[2]
+    assert storage.sac_points(7, 100) == (3200, 32) and member.roles == [role]
+
+    skin["refundDate"] = recent  # teruggestuurd
+    await cog.check_user(7)
+    assert len(sent) == 4 and "teruggestuurd" in sent[3] and "−15** punten · saldo: **17**" in sent[3]
+    assert storage.sac_points(7, 100) == (1700, 17)
+    assert member.roles == []  # rang niet meer gehaald -> rol afgepakt
+
+    await cog.check_user(7)
+    assert len(sent) == 4  # maar één keer aftrekken
+
     storage.unlink_epic(7)  # ontkoppeld -> automatisch afgemeld, punten blijven
     await cog.check_user(7)
     assert storage.sac_get(7) is None
@@ -143,7 +177,8 @@ def test_points_and_migration(tmp_path):
     assert s.sac_points(1, 100)[1] == 11 and s.sac_points(2, 100) == (0, 300)
     assert 2 not in s.sac_users()                    # bonus = niet automatisch aangemeld
     s.sac_add_bonus(1, -50)
-    assert s.sac_points(1, 100)[1] == 0              # nooit negatief tonen
+    assert s.sac_points(1, 100)[1] == -39            # negatief: eerst weer aanvullen
+    assert not s.sac_spend_points(1, 1, 100)         # en dan kun je niets inwisselen
 
     assert s.sac_disable(1) and s.sac_points(1, 100)[0] == 2650   # afmelden wist niets
     assert s.sac_enable(1) and s.sac_get(1) == ([], False, 2650)  # opnieuw aanmelden: nieuwe nulmeting
@@ -202,3 +237,53 @@ async def test_roles_and_card(tmp_path):
 
     e2 = cog.status_embed(user, "AndereCode", opted_in=False).to_dict()
     assert "Niet aangemeld" in e2["description"] and "**AndereCode**" in e2["description"]
+
+
+def test_refunded_purchase_is_subtracted(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    from fortnite_bot.creator import new_supported_purchases, refunded_purchases
+    from fortnite_bot.storage import Storage
+
+    now = datetime.now(timezone.utc)
+    iso = lambda d: d.isoformat().replace("+00:00", "Z")  # noqa: E731
+
+    def cc(purchases):
+        return {"stats": {"attributes": {
+            "mtx_affiliate": "MijnCode",
+            "mtx_affiliate_set_time": iso(now - timedelta(days=60)),
+            "mtx_purchase_history": {"purchases": purchases},
+        }}}
+
+    oud = {"purchaseId": "oud", "purchaseDate": iso(now - timedelta(days=5)), "totalMtxPaid": 500}
+    skin = {"purchaseId": "skin", "purchaseDate": iso(now - timedelta(hours=1)), "totalMtxPaid": 1500,
+            "freeRefundEligible": True}  # mag nog terug, maar is NIET teruggestuurd
+
+    s = Storage(tmp_path / "r.db")
+    s.sac_enable(1)
+    s.sac_update(1, ["oud"])
+    new, _ = new_supported_purchases(cc([oud, skin]), {"oud"}, "MijnCode")
+    assert [p.id for p in new] == ["skin"]
+    assert s.sac_count_purchase(1, "skin", 1500, new[0].date)
+    assert not s.sac_count_purchase(1, "skin", 1500, new[0].date)  # nooit dubbel
+    assert s.sac_points(1, 100) == (1500, 15)
+
+    counted = s.sac_counted(1, now - timedelta(days=31))
+    assert refunded_purchases(cc([oud, skin]), counted) == []          # gewoon gekocht
+
+    # 1) Epic zet een refundDate
+    teruggestuurd = dict(skin, refundDate=iso(now))
+    assert refunded_purchases(cc([oud, teruggestuurd]), counted) == ["skin"]
+    # 2) of de aankoop verdwijnt uit de geschiedenis ("ongedaan maken")
+    assert refunded_purchases(cc([oud]), counted) == ["skin"]
+    # ... maar een lege/ingekorte lijst geeft geen vals alarm
+    assert refunded_purchases(cc([]), counted) == []
+
+    assert s.sac_refund(1, "skin") == 1500
+    assert s.sac_refund(1, "skin") == 0                                 # maar één keer aftrekken
+    assert s.sac_points(1, 100) == (0, 0)
+    assert s.sac_counted(1, now - timedelta(days=31)) == []
+
+    # Al teruggestuurd vóór de bot hem zag: telt nooit mee
+    new, _ = new_supported_purchases(cc([oud, teruggestuurd]), {"oud"}, "MijnCode")
+    assert new == []
