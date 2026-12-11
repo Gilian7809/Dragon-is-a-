@@ -45,6 +45,16 @@ CREATE TABLE IF NOT EXISTS sac_watch (
     total      INTEGER NOT NULL DEFAULT 0,  -- V-bucks uitgegeven met de code (via de bot gezien)
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS wishlist (
+    user_id     INTEGER NOT NULL,
+    cosmetic_id TEXT    NOT NULL,
+    added_at    TEXT    NOT NULL,
+    PRIMARY KEY (user_id, cosmetic_id)
+);
+CREATE TABLE IF NOT EXISTS wishlist_settings (
+    user_id INTEGER PRIMARY KEY,
+    notify  INTEGER NOT NULL DEFAULT 1
+);
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -105,6 +115,56 @@ class Storage:
             "SELECT data, updated_at FROM account_stats WHERE user_id = ?", (user_id,)
         ).fetchone()
         return (json.loads(row[0]), datetime.fromisoformat(row[1])) if row else None
+
+    # ---- verlanglijstjes ----
+    def wishlist_add(self, user_id: int, cosmetic_id: str) -> bool:
+        cur = self.db.execute(
+            "INSERT OR IGNORE INTO wishlist VALUES (?, ?, ?)",
+            (user_id, cosmetic_id, datetime.now(timezone.utc).isoformat()),
+        )
+        self.db.commit()
+        return cur.rowcount > 0
+
+    def wishlist_remove(self, user_id: int, cosmetic_id: str) -> bool:
+        cur = self.db.execute(
+            "DELETE FROM wishlist WHERE user_id = ? AND cosmetic_id = ?", (user_id, cosmetic_id)
+        )
+        self.db.commit()
+        return cur.rowcount > 0
+
+    def wishlist_get(self, user_id: int) -> list[str]:
+        rows = self.db.execute(
+            "SELECT cosmetic_id FROM wishlist WHERE user_id = ? ORDER BY added_at", (user_id,)
+        ).fetchall()
+        return [r[0] for r in rows]
+
+    def wishlist_watchers(self, cosmetic_ids: list[str]) -> dict[int, list[str]]:
+        """Per gebruiker (met meldingen aan) welke van deze items op zijn lijst staan."""
+        if not cosmetic_ids:
+            return {}
+        marks = ",".join("?" * len(cosmetic_ids))
+        rows = self.db.execute(
+            f"SELECT w.user_id, w.cosmetic_id FROM wishlist w "
+            f"LEFT JOIN wishlist_settings s ON s.user_id = w.user_id "
+            f"WHERE w.cosmetic_id IN ({marks}) AND COALESCE(s.notify, 1) = 1 "
+            f"ORDER BY w.user_id, w.added_at",
+            cosmetic_ids,
+        ).fetchall()
+        out: dict[int, list[str]] = {}
+        for uid, cid in rows:
+            out.setdefault(uid, []).append(cid)
+        return out
+
+    def wishlist_set_notify(self, user_id: int, on: bool) -> None:
+        self.db.execute(
+            "INSERT INTO wishlist_settings VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET notify = excluded.notify",
+            (user_id, int(on)),
+        )
+        self.db.commit()
+
+    def wishlist_notify(self, user_id: int) -> bool:
+        row = self.db.execute("SELECT notify FROM wishlist_settings WHERE user_id = ?", (user_id,)).fetchone()
+        return bool(row[0]) if row else True
 
     # ---- Support-A-Creator ----
     def sac_enable(self, user_id: int) -> bool:

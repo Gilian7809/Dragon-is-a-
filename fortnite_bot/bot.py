@@ -20,12 +20,13 @@ from .api import FortniteAPI, FortniteAPIError
 from .epic import (
     DeviceAuth, EpicClient, EpicError, Vault, account_stats, favorite_outfit, locker_item_ids,
 )
-from .models import Cosmetic
+from .models import Cosmetic, Shop
 from .render import RARITY_COLORS, Tile, render_grid, sort_key
 from .storage import Storage
 from .premium import NotOwner, NotPremium, Premium
 from .stw import SaveTheWorld
 from .creator import CreatorCode
+from .wishlist import Wishlist
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +50,7 @@ class Config:
     premium_info: str | None = None
     creator_code: str | None = None
     sac_channel_id: int | None = None
+    wishlist_channel_id: int | None = None
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -77,6 +79,7 @@ class Config:
             premium_info=os.getenv("PREMIUM_INFO") or None,
             creator_code=(os.getenv("CREATOR_CODE") or "").strip() or None,
             sac_channel_id=opt_int("SAC_CHANNEL_ID"),
+            wishlist_channel_id=opt_int("WISHLIST_CHANNEL_ID"),
         )
 
 
@@ -94,6 +97,7 @@ class FortniteBot(commands.Bot):
         self.http_session: aiohttp.ClientSession | None = None
         self.api: FortniteAPI | None = None
         self.epic: EpicClient | None = None
+        self.current_shop: Shop | None = None
         self.tree.on_error = self.on_app_command_error
 
     async def setup_hook(self) -> None:
@@ -118,6 +122,7 @@ class FortniteBot(commands.Bot):
         await self.add_cog(SaveTheWorld(self))
         await self.add_cog(Premium(self))
         await self.add_cog(CreatorCode(self))
+        await self.add_cog(Wishlist(self))
         if self.config.dev_guild:
             guild = discord.Object(id=self.config.dev_guild)
             self.tree.copy_global_to(guild=guild)
@@ -216,10 +221,13 @@ class Fortnite(commands.Cog):
         except (aiohttp.ClientError, FortniteAPIError, TimeoutError) as e:
             log.warning("Shop ophalen mislukt: %s", e)
             return
-        if shop.date and shop.date != self.storage.get_meta("last_shop_date"):
+        self.bot.current_shop = shop
+        is_new = bool(shop.date) and shop.date != self.storage.get_meta("last_shop_date")
+        if is_new:
             n = prices.record_shop(shop, self.storage)
             self.storage.set_meta("last_shop_date", shop.date)
             log.info("Shop van %s opgeslagen: %d prijzen", shop.date, n)
+            self.bot.dispatch("new_fortnite_shop", shop)  # o.a. voor verlanglijstjes
 
     @shop_task.before_loop
     async def _before(self) -> None:
@@ -280,6 +288,7 @@ class Fortnite(commands.Cog):
             await interaction.followup.send("De shop kon niet worden opgehaald. Probeer het later opnieuw.")
             return
         prices.record_shop(shop, self.storage)
+        self.bot.current_shop = shop
 
         tiles: list[Tile] = []
         seen: set[str] = set()

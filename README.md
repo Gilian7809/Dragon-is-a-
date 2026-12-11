@@ -18,6 +18,9 @@ Een Discord-bot in Python die je Fortnite-locker als afbeelding laat zien, inclu
 | `/stw missies [alles]` | Mission alerts met de beste beloningen (V-bucks, legendary, PERK-UP) |
 | `/stw profiel` | Je STW-profiel: commander level, research, aantal heroes, daily quests |
 | `/stw founders` ⭐ | **Premium:** welk Founder's Pack je hebt en je ongebruikte founders codes |
+| `/wishlist toevoegen` / `verwijderen` | Items op je verlanglijstje zetten of eraf halen |
+| `/wishlist toon [gebruiker] [prive]` | Een verlanglijstje bekijken: wat staat nu in de shop en voor hoeveel |
+| `/wishlist meldingen aan:True/False` | DM als iets van je lijst in de shop komt, aan of uit |
 | `/creatorcode aanmelden` / `afmelden` / `status` | Bedankbericht als je V-bucks uitgeeft met de creator code (opt-in) |
 | `/creatorcode top` | Top supporters van de creator code |
 | `/premium status` | Of je premium hebt en tot wanneer |
@@ -78,6 +81,10 @@ De bot ziet nooit een wachtwoord. Iedereen kan alleen zijn eigen account koppele
 **Privacy:** bij `/locker toon @iemand` zie je alleen de items en de waarde. Epic-naam, gekochte V-bucks en saldo zie je alleen bij je eigen locker.
 
 **Limieten:** `/locker synchroniseren` werkt 1× per 5 minuten per persoon, `/stw info`/`profiel`/`founders` 1× per minuut, `/locker toon`, `/shop` en `/stw vbucks`/`missies` 1× per 30 seconden.
+
+## Verlanglijstjes
+
+Leden zetten items op hun lijst met `/wishlist toevoegen` (max. 50). Zodra er een nieuwe item shop is, krijgt iedereen van wie iets in de shop staat één DM met het item en de prijs. Accepteert iemand geen DM's, dan komt de melding in `WISHLIST_CHANNEL_ID` (optioneel in `.env`). Met `/wishlist toon @iemand` zien vrienden wat iemand graag wil hebben.
 
 ## Creator code (Support-A-Creator)
 
