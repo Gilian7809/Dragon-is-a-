@@ -85,7 +85,8 @@ async def test_poll_announces_only_new(tmp_path: Path):
     api = FortniteAPI(None, tmp_path)
     api.set_cosmetics(RAW)
     bot = SimpleNamespace(
-        storage=storage, vault=vault, epic=FakeEpic(), api=api,
+        storage=storage, vault=vault, epic=FakeEpic(), api=api, guilds=[],
+        config=SimpleNamespace(points_per_vbucks=100, support_tiers=[]),
         get_channel=lambda cid: Channel(), vbucks_emoji=lambda: "💰",
     )
     cog = CreatorCode.__new__(CreatorCode)  # zonder achtergrondtaak te starten
@@ -106,11 +107,98 @@ async def test_poll_announces_only_new(tmp_path: Path):
     assert len(sent) == 2
     assert "<@7>" in sent[0] and "**Kind**" in sent[0] and "1.200" in sent[0] and "Renegade Raider" in sent[0]
     assert "cadeau aan **Trash7129**" in sent[1] and "green hill zone act2" in sent[1]
+    assert "+12** punten · saldo: **12**" in sent[0] and "+5** punten · saldo: **17**" in sent[1]
     assert storage.sac_get(7)[2] == 1700
+    assert storage.sac_points(7, 100) == (1700, 17)
 
     await cog.check_user(7)
     assert len(sent) == 2  # niets dubbel
 
-    storage.unlink_epic(7)  # ontkoppeld -> automatisch afgemeld
+    storage.unlink_epic(7)  # ontkoppeld -> automatisch afgemeld, punten blijven
     await cog.check_user(7)
     assert storage.sac_get(7) is None
+    assert storage.sac_points(7, 100) == (1700, 17)
+
+
+def test_points_and_migration(tmp_path):
+    import sqlite3
+
+    # oude database (vorige versie) zonder puntenkolommen
+    path = tmp_path / "oud.db"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE sac_watch (user_id INTEGER PRIMARY KEY, seen TEXT NOT NULL DEFAULT '[]', "
+               "baseline INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)")
+    db.execute("INSERT INTO sac_watch (user_id, total, created_at) VALUES (1, 2650, 'x')")
+    db.commit()
+    db.close()
+
+    s = Storage(path)
+    assert s.sac_users() == [1]                      # bestaande leden blijven aangemeld
+    assert s.sac_points(1, 100) == (2650, 26)        # 26 punten, rest 50 V-bucks telt later mee
+    assert not s.sac_spend_points(1, 27, 100)
+    assert s.sac_spend_points(1, 25, 100)
+    assert s.sac_points(1, 100) == (2650, 1)
+    s.sac_add_bonus(1, 10)
+    s.sac_add_bonus(2, 300)                          # iemand die nooit aangemeld was
+    assert s.sac_points(1, 100)[1] == 11 and s.sac_points(2, 100) == (0, 300)
+    assert 2 not in s.sac_users()                    # bonus = niet automatisch aangemeld
+    s.sac_add_bonus(1, -50)
+    assert s.sac_points(1, 100)[1] == 0              # nooit negatief tonen
+
+    assert s.sac_disable(1) and s.sac_points(1, 100)[0] == 2650   # afmelden wist niets
+    assert s.sac_enable(1) and s.sac_get(1) == ([], False, 2650)  # opnieuw aanmelden: nieuwe nulmeting
+
+
+def test_extend_premium():
+    from datetime import datetime, timedelta, timezone
+
+    from fortnite_bot.premium import extend_premium
+
+    s = Storage(":memory:")
+    u1 = extend_premium(s, 1, 30, 0)
+    assert abs((u1 - datetime.now(timezone.utc)) - timedelta(days=30)) < timedelta(seconds=5)
+    u2 = extend_premium(s, 1, 365, 0)                # verlengen vanaf huidige einddatum
+    assert abs((u2 - u1) - timedelta(days=365)) < timedelta(seconds=5)
+    extend_premium(s, 2, 0, 0)                       # voor altijd
+    assert extend_premium(s, 2, 30, 0) is None and s.premium_until(2) == (True, None)
+
+
+async def test_roles_and_card(tmp_path):
+    from fortnite_bot.creator import CreatorCode
+
+    added = []
+
+    class Role:
+        def __init__(self, rid):
+            self.id = rid
+
+    class Member:
+        roles = []
+
+        async def add_roles(self, *roles, reason=None):
+            added.extend(r.id for r in roles)
+
+    roles = {111: Role(111), 222: Role(222)}
+    guild = SimpleNamespace(name="srv", get_role=roles.get, get_member=lambda uid: Member())
+    storage = Storage(":memory:")
+    bot = SimpleNamespace(storage=storage, guilds=[guild], vbucks_emoji=lambda: "💰",
+                          config=SimpleNamespace(points_per_vbucks=100, support_tiers=[(1000, 111), (5000, 222)],
+                                                 reward_month_points=250, reward_year_points=2500))
+    cog = CreatorCode.__new__(CreatorCode)
+    cog.bot, cog.storage, cog.code = bot, storage, "Kind"
+
+    storage.sac_enable(1)
+    storage.sac_update(1, [], add_total=1500)
+    await cog.sync_roles(1)
+    assert added == [111]                            # 1.500: alleen tier 1
+
+    user = SimpleNamespace(id=1, display_name="Gilian", display_avatar=SimpleNamespace(url="https://x/a.png"))
+    e = cog.status_embed(user, "Kind", opted_in=True).to_dict()
+    fields = {f["name"]: f["value"] for f in e["fields"]}
+    assert "250" in fields["Prijzen"] and "2.500" in fields["Prijzen"] and "**100**" in fields["Prijzen"]
+    assert "<@&111>" in fields["Huidige rang"] and "Volgende rang: <@&222> bij 5.000" in fields["Huidige rang"]
+    assert "**Saldo:** 15" in fields["Huidige rang"] and "**Totaal uitgegeven:** 1.500" in fields["Huidige rang"]
+    assert e["footer"]["text"] == "Gebruik code: Kind" and "description" not in e
+
+    e2 = cog.status_embed(user, "AndereCode", opted_in=False).to_dict()
+    assert "Niet aangemeld" in e2["description"] and "**AndereCode**" in e2["description"]

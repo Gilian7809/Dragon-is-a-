@@ -22,7 +22,10 @@ Een Discord-bot in Python die je Fortnite-locker als afbeelding laat zien, inclu
 | `/wishlist toon [gebruiker] [prive]` | Een verlanglijstje bekijken: wat staat nu in de shop en voor hoeveel |
 | `/wishlist meldingen aan:True/False` | DM als iets van je lijst in de shop komt, aan of uit |
 | `/creatorcode aanmelden` / `afmelden` / `status` | Bedankbericht als je V-bucks uitgeeft met de creator code (opt-in) |
+| `/creatorcode status [prive]` | Supporterkaart: prijzen, rang, puntensaldo en totaal uitgegeven |
+| `/creatorcode inwisselen` | Punten inwisselen voor 1 maand of 1 jaar premium |
 | `/creatorcode top` | Top supporters van de creator code |
+| `/premiumbeheer punten` | Alleen voor de eigenaar: punten geven of afpakken |
 | `/premium status` | Of je premium hebt en tot wanneer |
 | `/premiumbeheer geven` / `afnemen` / `lijst` | Alleen voor de eigenaar: premium uitdelen |
 
@@ -95,6 +98,10 @@ Epic vertelt een creator niet wie zijn code gebruikt. De bot ziet het dus alleen
 2. zelf `/creatorcode aanmelden` hebben gebruikt.
 
 Elke 5 minuten kijkt de bot in de aankoopgeschiedenis van die leden. Geven ze V-bucks uit terwijl jouw code is ingesteld, dan plaatst de bot een bedankbericht met wat ze kochten (of cadeau gaven). Oude aankopen van vóór het aanmelden worden niet gemeld. Met `/creatorcode afmelden` stopt dit meteen. `/creatorcode top` toont wie het meest gesteund heeft.
+
+**Punten en rangen:** per 100 V-bucks (`POINTS_PER_VBUCKS`) krijgt een lid 1 🎟️-punt. Punten zijn in te wisselen voor premium: 250 voor 1 maand, 2.500 voor 1 jaar (`REWARD_MONTH_POINTS`, `REWARD_YEAR_POINTS`). Met `SUPPORT_TIERS=1000:rolID,5000:rolID` krijgen leden automatisch een rol zodra ze dat totaal hebben gehaald; rollen worden nooit afgepakt. De bot heeft daarvoor **Rollen beheren** nodig, en zijn eigen rol moet in de serverinstellingen boven deze rollen staan. Afmelden wist geen punten.
+
+⚠️ Let op: Epic's Support-A-Creator-regels verbieden mogelijk het belonen van mensen voor het gebruiken van je code. Lees de voorwaarden van het programma na: dit kan je code kosten.
 
 Cadeaus en niet-Battle Royale-items (zoals Jam Tracks) heb ik niet tegen het echte Epic kunnen testen: de namen kunnen er minder mooi uitzien.
 

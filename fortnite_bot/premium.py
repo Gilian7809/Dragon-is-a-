@@ -45,6 +45,19 @@ def owner_only():
     return app_commands.check(pred)
 
 
+def extend_premium(storage, user_id: int, days: int, granted_by: int, note: str | None = None) -> datetime | None:
+    """Premium geven of verlengen. days=0: voor altijd. Wie al 'voor altijd' heeft, houdt dat."""
+    ok, current = storage.premium_until(user_id)
+    if ok and current is None:  # heeft al voor altijd
+        return None
+    until = None
+    if days:
+        start = current if ok and current else datetime.now(timezone.utc)
+        until = start + timedelta(days=days)
+    storage.grant_premium(user_id, until, granted_by, note)
+    return until
+
+
 def fmt_until(until: datetime | None) -> str:
     return "voor altijd" if until is None else f"tot {discord.utils.format_dt(until, 'D')}"
 
@@ -92,14 +105,22 @@ class Premium(commands.Cog):
         dagen: app_commands.Range[int, 0, 3650] = 0,
         notitie: str | None = None,
     ):
-        until = None
-        if dagen:
-            ok, current = self.storage.premium_until(gebruiker.id)
-            start = current if ok and current else datetime.now(timezone.utc)
-            until = start + timedelta(days=dagen)
-        self.storage.grant_premium(gebruiker.id, until, interaction.user.id, notitie)
+        until = extend_premium(self.storage, gebruiker.id, dagen, interaction.user.id, notitie)
         await interaction.response.send_message(
             f"⭐ {gebruiker.mention} heeft nu premium {fmt_until(until)}.", ephemeral=True
+        )
+
+    @beheer.command(name="punten", description="Geef iemand supporterpunten (negatief getal = afpakken)")
+    @app_commands.describe(gebruiker="Wie", aantal="Aantal punten, bijv. 50 of -50")
+    @owner_only()
+    async def points(self, interaction: discord.Interaction, gebruiker: discord.User,
+                     aantal: app_commands.Range[int, -100000, 100000]):
+        per = self.bot.config.points_per_vbucks
+        self.storage.sac_add_bonus(gebruiker.id, aantal)
+        _, balance = self.storage.sac_points(gebruiker.id, per)
+        await interaction.response.send_message(
+            f"{'➕' if aantal >= 0 else '➖'} {abs(aantal)} punten voor {gebruiker.mention}. Nieuw saldo: **{balance}**.",
+            ephemeral=True,
         )
 
     @beheer.command(name="afnemen", description="Neem iemands premium af")

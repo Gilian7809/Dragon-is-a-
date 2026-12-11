@@ -43,7 +43,10 @@ CREATE TABLE IF NOT EXISTS sac_watch (
     seen       TEXT NOT NULL DEFAULT '[]',  -- JSON-lijst van al geziene aankoop-ID's
     baseline   INTEGER NOT NULL DEFAULT 0,  -- 1 zodra de bestaande aankopen zijn ingelezen
     total      INTEGER NOT NULL DEFAULT 0,  -- V-bucks uitgegeven met de code (via de bot gezien)
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    enabled      INTEGER NOT NULL DEFAULT 1,  -- 0 = afgemeld (punten blijven bewaard)
+    points_spent INTEGER NOT NULL DEFAULT 0,  -- ingewisselde punten
+    points_bonus INTEGER NOT NULL DEFAULT 0   -- handmatig door de eigenaar gegeven/afgepakt
 );
 CREATE TABLE IF NOT EXISTS wishlist (
     user_id     INTEGER NOT NULL,
@@ -68,7 +71,16 @@ class Storage:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(path))
         self.db.executescript(SCHEMA)
+        self._migrate()
         self.db.commit()
+
+    def _migrate(self) -> None:
+        """Kolommen toevoegen aan databases van een oudere versie."""
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(sac_watch)")}
+        for name in ("enabled", "points_spent", "points_bonus"):
+            if name not in cols:
+                default = 1 if name == "enabled" else 0
+                self.db.execute(f"ALTER TABLE sac_watch ADD COLUMN {name} INTEGER NOT NULL DEFAULT {default}")
 
     # ---- locker ----
     def add_items(self, user_id: int, cosmetic_ids: list[str]) -> int:
@@ -168,27 +180,62 @@ class Storage:
 
     # ---- Support-A-Creator ----
     def sac_enable(self, user_id: int) -> bool:
-        cur = self.db.execute(
-            "INSERT OR IGNORE INTO sac_watch (user_id, created_at) VALUES (?, ?)",
-            (user_id, datetime.now(timezone.utc).isoformat()),
-        )
+        """Aanmelden (of opnieuw aanmelden: punten en totaal blijven staan)."""
+        existed = self.db.execute("SELECT enabled FROM sac_watch WHERE user_id = ?", (user_id,)).fetchone()
+        if existed:
+            self.db.execute("UPDATE sac_watch SET enabled = 1, baseline = 0 WHERE user_id = ?", (user_id,))
+        else:
+            self.db.execute(
+                "INSERT INTO sac_watch (user_id, created_at) VALUES (?, ?)",
+                (user_id, datetime.now(timezone.utc).isoformat()),
+            )
         self.db.commit()
-        return cur.rowcount > 0
+        return not existed or not existed[0]
 
     def sac_disable(self, user_id: int) -> bool:
-        cur = self.db.execute("DELETE FROM sac_watch WHERE user_id = ?", (user_id,))
+        """Afmelden: de bot kijkt niet meer mee, maar punten en totaal blijven bewaard."""
+        cur = self.db.execute("UPDATE sac_watch SET enabled = 0 WHERE user_id = ? AND enabled = 1", (user_id,))
         self.db.commit()
         return cur.rowcount > 0
 
     def sac_users(self) -> list[int]:
-        return [r[0] for r in self.db.execute("SELECT user_id FROM sac_watch").fetchall()]
+        return [r[0] for r in self.db.execute("SELECT user_id FROM sac_watch WHERE enabled = 1").fetchall()]
 
     def sac_get(self, user_id: int) -> tuple[list[str], bool, int] | None:
-        """(geziene aankoop-ID's, baseline gedaan, totaal V-bucks) of None."""
+        """(geziene aankoop-ID's, baseline gedaan, totaal V-bucks) of None als niet aangemeld."""
         row = self.db.execute(
-            "SELECT seen, baseline, total FROM sac_watch WHERE user_id = ?", (user_id,)
+            "SELECT seen, baseline, total FROM sac_watch WHERE user_id = ? AND enabled = 1", (user_id,)
         ).fetchone()
         return (json.loads(row[0]), bool(row[1]), row[2]) if row else None
+
+    def sac_points(self, user_id: int, per_point: int) -> tuple[int, int]:
+        """(totaal uitgegeven V-bucks, puntensaldo). Ook als iemand afgemeld is."""
+        row = self.db.execute(
+            "SELECT total, points_bonus, points_spent FROM sac_watch WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        if not row:
+            return 0, 0
+        total, bonus, spent = row
+        return total, max(0, total // per_point + bonus - spent)
+
+    def sac_spend_points(self, user_id: int, amount: int, per_point: int) -> bool:
+        """Punten afschrijven als het saldo genoeg is (in één keer, dus niet dubbel uit te geven)."""
+        cur = self.db.execute(
+            "UPDATE sac_watch SET points_spent = points_spent + ? "
+            "WHERE user_id = ? AND total / ? + points_bonus - points_spent >= ?",
+            (amount, user_id, per_point, amount),
+        )
+        self.db.commit()
+        return cur.rowcount > 0
+
+    def sac_add_bonus(self, user_id: int, amount: int) -> None:
+        """Eigenaar geeft (of met een negatief getal: pakt) punten."""
+        self.db.execute(
+            "INSERT INTO sac_watch (user_id, created_at, enabled) VALUES (?, ?, 0) ON CONFLICT(user_id) DO NOTHING",
+            (user_id, datetime.now(timezone.utc).isoformat()),
+        )
+        self.db.execute("UPDATE sac_watch SET points_bonus = points_bonus + ? WHERE user_id = ?", (amount, user_id))
+        self.db.commit()
 
     def sac_update(self, user_id: int, seen: list[str], add_total: int = 0) -> None:
         self.db.execute(

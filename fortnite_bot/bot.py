@@ -51,6 +51,10 @@ class Config:
     creator_code: str | None = None
     sac_channel_id: int | None = None
     wishlist_channel_id: int | None = None
+    points_per_vbucks: int = 100          # 1 punt per zoveel V-bucks met je code
+    reward_month_points: int = 250        # punten voor 1 maand premium
+    reward_year_points: int = 2500        # punten voor 1 jaar premium
+    support_tiers: list[tuple[int, int]] = field(default_factory=list)  # (V-bucks, rol-ID)
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -80,7 +84,22 @@ class Config:
             creator_code=(os.getenv("CREATOR_CODE") or "").strip() or None,
             sac_channel_id=opt_int("SAC_CHANNEL_ID"),
             wishlist_channel_id=opt_int("WISHLIST_CHANNEL_ID"),
+            points_per_vbucks=opt_int("POINTS_PER_VBUCKS") or 100,
+            reward_month_points=opt_int("REWARD_MONTH_POINTS") or 250,
+            reward_year_points=opt_int("REWARD_YEAR_POINTS") or 2500,
+            support_tiers=parse_tiers(os.getenv("SUPPORT_TIERS", "")),
         )
+
+
+def parse_tiers(text: str) -> list[tuple[int, int]]:
+    """'1000:111,5000:222' -> [(1000, 111), (5000, 222)], gesorteerd op bedrag."""
+    tiers = []
+    for part in text.replace(" ", "").split(","):
+        if ":" in part:
+            amount, role = part.split(":", 1)
+            if amount.isdigit() and role.isdigit():
+                tiers.append((int(amount), int(role)))
+    return sorted(tiers)
 
 
 class FortniteBot(commands.Bot):

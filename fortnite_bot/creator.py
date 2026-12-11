@@ -20,6 +20,8 @@ from .epic import (
     DeviceAuth, EpicError, Purchase, _parse_time, creator_code, pretty_item, purchases,
 )
 
+from .premium import extend_premium, fmt_until
+
 if TYPE_CHECKING:
     from .bot import FortniteBot
 
@@ -27,6 +29,11 @@ log = logging.getLogger(__name__)
 
 INVALID_LOGIN = "errors.com.epicgames.account.invalid_account_credentials"
 SAC_COLOR = discord.Color.from_rgb(80, 170, 255)
+POINT = "🎟️"  # supporterpunt
+
+
+def nl(n: int) -> str:
+    return f"{n:,}".replace(",", ".")
 POLL_MINUTES = 5
 
 
@@ -92,7 +99,8 @@ class CreatorCode(commands.Cog):
             names.append(c.name if c else pretty_item(tid))
         return names
 
-    async def announce(self, user_id: int, auth: DeviceAuth, purchase: Purchase) -> None:
+    async def announce(self, user_id: int, auth: DeviceAuth, purchase: Purchase,
+                       gained: int = 0, balance: int | None = None) -> None:
         channel = self.bot.get_channel(self.channel_id)
         if channel is None or not hasattr(channel, "send"):
             log.warning("SAC_CHANNEL_ID %s niet gevonden", self.channel_id)
@@ -115,7 +123,10 @@ class CreatorCode(commands.Cog):
         text += "\n".join(f"• **{discord.utils.escape_markdown(n)}**" for n in items[:15])
         if len(items) > 15:
             text += f"\n… en nog {len(items) - 15}"
-        e = discord.Embed(description=text.replace(",", "."), color=SAC_COLOR, timestamp=purchase.date)
+        text = text.replace(",", ".")
+        if balance is not None:
+            text += f"\n\n{POINT} **+{gained}** punten · saldo: **{balance}** {POINT}"
+        e = discord.Embed(description=text, color=SAC_COLOR, timestamp=purchase.date)
         await channel.send(embed=e, allowed_mentions=discord.AllowedMentions(users=True))
 
     async def check_user(self, user_id: int) -> None:
@@ -140,9 +151,69 @@ class CreatorCode(commands.Cog):
         if not baseline:  # eerste keer: oude aankopen niet melden
             self.storage.sac_update(user_id, ids)
             return
+        per = self.bot.config.points_per_vbucks
+        self.storage.sac_update(user_id, ids)
         for p in sorted(new, key=lambda p: p.date.timestamp() if p.date else 0):
-            await self.announce(user_id, auth, p)
-        self.storage.sac_update(user_id, ids, add_total=sum(p.vbucks for p in new))
+            _, before = self.storage.sac_points(user_id, per)
+            self.storage.sac_update(user_id, ids, add_total=p.vbucks)  # eerst tellen: nooit dubbel
+            _, after = self.storage.sac_points(user_id, per)
+            await self.announce(user_id, auth, p, gained=after - before, balance=after)
+        if new:
+            await self.sync_roles(user_id)
+
+    # ---------- rangen (rollen) ----------
+    def reached_tiers(self, total: int) -> list[tuple[int, int]]:
+        return [(amount, role_id) for amount, role_id in self.bot.config.support_tiers if total >= amount]
+
+    async def sync_roles(self, user_id: int) -> None:
+        """Geef alle supporter-rollen die iemand met zijn totaal heeft gehaald (nooit afpakken)."""
+        total, _ = self.storage.sac_points(user_id, self.bot.config.points_per_vbucks)
+        reached = {role_id for _, role_id in self.reached_tiers(total)}
+        if not reached:
+            return
+        for guild in self.bot.guilds:
+            roles = [r for rid in reached if (r := guild.get_role(rid))]
+            if not roles:
+                continue
+            try:
+                member = guild.get_member(user_id) or await guild.fetch_member(user_id)
+            except (discord.NotFound, discord.HTTPException):
+                continue
+            missing = [r for r in roles if r not in member.roles]
+            if missing:
+                try:
+                    await member.add_roles(*missing, reason=f"Supporter van code {self.code}")
+                except discord.Forbidden:
+                    log.warning("Geen recht om supporter-rollen te geven in %s (Rollen beheren + rolvolgorde)",
+                                guild.name)
+
+    def status_embed(self, user: discord.abc.User, current_code: str | None, opted_in: bool) -> discord.Embed:
+        cfg = self.bot.config
+        vb = self.bot.vbucks_emoji()
+        total, balance = self.storage.sac_points(user.id, cfg.points_per_vbucks)
+        e = discord.Embed(title=f"Support-A-Creator: {self.code}", color=SAC_COLOR)
+        e.set_author(name=user.display_name, icon_url=getattr(getattr(user, "display_avatar", None), "url", None))
+        notes = []
+        if not opted_in:
+            notes.append("❌ Niet aangemeld: nieuwe aankopen tellen niet mee (`/creatorcode aanmelden`).")
+        if current_code is not None and not code_matches(current_code, self.code):
+            notes.append(f"⚠️ Je steunt nu {'**' + current_code + '**' if current_code else 'geen code'}.")
+        if notes:
+            e.description = "\n".join(notes)
+        e.add_field(name="Prijzen", value=(
+            f"**+1** {POINT} → voor elke **{nl(cfg.points_per_vbucks)}** {vb} uitgegeven met code **{self.code}**\n"
+            f"👑 **1 maand** premium → **{nl(cfg.reward_month_points)}** {POINT}\n"
+            f"👑 **1 jaar** premium → **{nl(cfg.reward_year_points)}** {POINT}"
+        ), inline=False)
+        rank = " ".join(f"<@&{rid}>" for _, rid in self.reached_tiers(total)) or "Nog geen rang"
+        nxt = next(((a, r) for a, r in cfg.support_tiers if total < a), None)
+        if nxt:
+            rank += f"\n-# Volgende rang: <@&{nxt[1]}> bij {nl(nxt[0])} {vb}"
+        e.add_field(name="Huidige rang", value=(
+            f"{rank}\n**Saldo:** {nl(balance)} {POINT}\n**Totaal uitgegeven:** {nl(total)} {vb}"
+        ), inline=False)
+        e.set_footer(text=f"Gebruik code: {self.code}")
+        return e
 
     # ---------- achtergrond ----------
     @tasks.loop(minutes=POLL_MINUTES)
@@ -212,29 +283,57 @@ class CreatorCode(commands.Cog):
             ephemeral=True,
         )
 
-    @group.command(name="status", description="Steun je de creator code, en ben je aangemeld?")
-    @app_commands.checks.cooldown(1, 60, key=lambda i: i.user.id)
-    async def status(self, interaction: discord.Interaction):
+    @group.command(name="status", description="Je supporterkaart: rang, punten en totaal uitgegeven")
+    @app_commands.describe(prive="Alleen jij ziet het resultaat")
+    @app_commands.checks.cooldown(1, 30, key=lambda i: i.user.id)
+    async def status(self, interaction: discord.Interaction, prive: bool = False):
         if await self._not_configured(interaction):
             return
-        state = self.storage.sac_get(interaction.user.id)
-        lines = ["✅ Aangemeld voor bedankberichten." if state else "❌ Niet aangemeld (`/creatorcode aanmelden`)."]
-        if state and state[2]:
-            lines.append(f"Via de bot gezien: {self.bot.vbucks_emoji()} **{state[2]:,}** uitgegeven met de code.".replace(",", "."))
+        await interaction.response.defer(ephemeral=prive, thinking=True)
+        opted_in = self.storage.sac_get(interaction.user.id) is not None
+        current: str | None = None
         auth = self.permanent_auth(interaction.user.id)
         if auth:
-            await interaction.response.defer(ephemeral=True, thinking=True)
             try:
-                current = creator_code(await self.bot.epic.query_profile(auth, "common_core"))
-                lines.append(
-                    f"✅ Je steunt code **{self.code}**." if code_matches(current, self.code)
-                    else f"⚠️ Je steunt nu {'**' + current + '**' if current else 'geen code'}, niet **{self.code}**."
-                )
+                current = creator_code(await self.bot.epic.query_profile(auth, "common_core")) or ""
             except (EpicError, aiohttp.ClientError, TimeoutError):
-                lines.append("Kon je huidige code niet bij Epic opvragen.")
-            await interaction.followup.send("\n".join(lines), ephemeral=True)
-        else:
-            await interaction.response.send_message("\n".join(lines), ephemeral=True)
+                current = None  # onbekend: geen waarschuwing tonen
+        await self.sync_roles(interaction.user.id)
+        await interaction.followup.send(
+            embed=self.status_embed(interaction.user, current, opted_in),
+            ephemeral=prive, allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    @group.command(name="inwisselen", description="Wissel supporterpunten in voor premium")
+    @app_commands.describe(beloning="Wat wil je hebben")
+    @app_commands.choices(beloning=[
+        app_commands.Choice(name="1 maand premium", value="maand"),
+        app_commands.Choice(name="1 jaar premium", value="jaar"),
+    ])
+    @app_commands.checks.cooldown(3, 60, key=lambda i: i.user.id)
+    async def redeem(self, interaction: discord.Interaction, beloning: app_commands.Choice[str]):
+        if await self._not_configured(interaction):
+            return
+        cfg = self.bot.config
+        cost, days = ((cfg.reward_month_points, 30) if beloning.value == "maand"
+                      else (cfg.reward_year_points, 365))
+        ok, until = self.storage.premium_until(interaction.user.id)
+        if ok and until is None:
+            await interaction.response.send_message("Je hebt al premium voor altijd. 👑", ephemeral=True)
+            return
+        if not self.storage.sac_spend_points(interaction.user.id, cost, cfg.points_per_vbucks):
+            _, balance = self.storage.sac_points(interaction.user.id, cfg.points_per_vbucks)
+            await interaction.response.send_message(
+                f"Niet genoeg punten: je hebt **{balance}** {POINT}, nodig is **{cost}** {POINT}.", ephemeral=True)
+            return
+        new_until = extend_premium(self.storage, interaction.user.id, days,
+                                   self.bot.user.id if self.bot.user else 0, f"{cost} punten ingewisseld")
+        _, balance = self.storage.sac_points(interaction.user.id, cfg.points_per_vbucks)
+        await interaction.response.send_message(
+            f"👑 **{beloning.name}** ingewisseld voor {cost} {POINT}! Je hebt nu premium {fmt_until(new_until)}.\n"
+            f"Resterend saldo: **{balance}** {POINT}",
+            ephemeral=True,
+        )
 
     @group.command(name="top", description="Wie heeft het meest gesteund (van de aangemelde leden)")
     @app_commands.checks.cooldown(1, 30, key=lambda i: i.user.id)
