@@ -54,7 +54,7 @@ def test_mission_parsing():
     assert alerts[1].rewards == [("Legendary Hero", 1)]
     assert alerts[1].mission == "Missie"
     assert mission_type("MissionGen_EvacuateShelter_C") == "Evacuate the Shelter"
-    assert reward_name("AccountResource:reagent_evolverarity_sr") == "Legendary PERK-UP!"
+    assert reward_name("AccountResource:reagent_evolverarity_sr") == "Legendary Flux"
 
 
 def test_campaign_and_founders():
@@ -278,3 +278,53 @@ async def test_temp_session(monkeypatch):
     finally:
         await runner.cleanup()
     assert calls == ["oauth:authorization_code", "kill:tmp"]  # nooit deviceAuth of device_auth-login
+
+
+def test_multiple_epic_accounts(tmp_path):
+    from fortnite_bot.storage import Storage
+
+    s = Storage(tmp_path / "m.db")
+    s.link_epic(5, "a1", "Hoofd", "d1", "e1")
+    s.link_epic(5, "a2", "Reserve", "d2", "e2")
+    assert s.get_epic(5)[0] == "a1"  # eerste account = hoofdaccount
+    assert [(r[0], r[4]) for r in s.list_epic(5)] == [("a1", True), ("a2", False)]
+    assert s.set_main_epic(5, "a2") and s.get_epic(5)[0] == "a2"
+    assert not s.set_main_epic(5, "bestaat-niet")
+    # opnieuw koppelen van hetzelfde account werkt het bij, zonder dubbel
+    s.link_epic(5, "a2", "Reserve2", "d3", "e3")
+    assert len(s.list_epic(5)) == 2 and s.get_epic(5) == ("a2", "Reserve2", "d3", "e3")
+    # hoofdaccount weg -> het andere wordt hoofdaccount
+    assert s.unlink_epic(5, "a2")
+    assert s.get_epic(5)[0] == "a1" and s.list_epic(5)[0][4]
+    assert s.unlink_epic(5) and s.list_epic(5) == []
+
+
+def test_migrate_old_epic_table(tmp_path):
+    import sqlite3
+
+    from fortnite_bot.storage import Storage
+
+    db = tmp_path / "old.db"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE epic_accounts (user_id INTEGER PRIMARY KEY, account_id TEXT, "
+                "display_name TEXT, device_id TEXT, secret_enc TEXT, linked_at TEXT)")
+    con.execute("INSERT INTO epic_accounts VALUES (9, 'acc', 'Oud', 'dev', 'enc', '2026-01-01')")
+    con.commit()
+    con.close()
+    s = Storage(db)
+    assert s.get_epic(9) == ("acc", "Oud", "dev", "enc")
+    assert s.list_epic(9)[0][4] is True
+
+
+def test_account_resources():
+    from fortnite_bot.epic import account_resources
+
+    campaign = {"items": {
+        "1": {"templateId": "AccountResource:eventcurrency_scaling", "quantity": 1200},
+        "2": {"templateId": "AccountResource:reagent_evolverarity_sr", "quantity": 7},
+        "3": {"templateId": "AccountResource:reagent_alteration_upgrade_sr", "quantity": 30},
+        "4": {"templateId": "AccountResource:reagent_c_t01", "quantity": 0},
+        "5": {"templateId": "Hero:hid_x_sr_t01", "quantity": 1},
+    }}
+    names = {n: q for _, n, q in account_resources(campaign)}
+    assert names == {"Gold": 1200, "Legendary Flux": 7, "Legendary PERK-UP!": 30}

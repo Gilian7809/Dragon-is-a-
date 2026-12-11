@@ -13,10 +13,12 @@ Een Discord-bot in Python die je Fortnite-locker als afbeelding laat zien, inclu
 | `/locker toon [gebruiker] [soort] [prive]` | Overzicht met totale waarde, daaronder de locker-afbeeldingen; eventueel alleen één soort, of privé (alleen jij ziet het) |
 | `/item <naam>` | Info over een item: zeldzaamheid, prijs, laatst in de shop |
 | `/shop` | De huidige item shop als afbeelding |
-| `/epic koppelen` / `ontkoppelen` / `status` | Je eigen Epic-account koppelen (via Epic's eigen inlogpagina) |
+| `/epic koppelen` / `ontkoppelen [account]` / `status` | Je eigen Epic-account(s) koppelen (via Epic's eigen inlogpagina) |
+| `/epic hoofdaccount <account>` | Kiezen welk gekoppeld account de bot standaard gebruikt |
 | `/stw vbucks` | Save the World-missies met V-bucks van vandaag |
 | `/stw missies [alles]` | Mission alerts met de beste beloningen (V-bucks, legendary, PERK-UP) |
 | `/stw profiel` | Je STW-profiel: commander level, research, aantal heroes, daily quests |
+| `/stw grondstoffen [alle_accounts] [prive]` | Je STW-grondstoffen (gold, manuals, flux, PERK-UP, materialen…). ⭐ Premium: `alle_accounts:True` toont al je accounts plus het totaal |
 | `/stw founders` ⭐ | **Premium:** welk Founder's Pack je hebt en je ongebruikte founders codes |
 | `/wishlist toevoegen` / `verwijderen` | Items op je verlanglijstje zetten of eraf halen |
 | `/wishlist toon [gebruiker] [prive]` | Een verlanglijstje bekijken: wat staat nu in de shop en voor hoeveel |
@@ -79,11 +81,13 @@ Zet de regels die het script laat zien in je `.env`. Vul optioneel `STW_CHANNEL_
 - ⏱️ **Eenmalig** (veiligst): de bot slaat geen inlogsleutel op. De toegang geldt 30 minuten en wordt daarna bij Epic ingetrokken. Opgehaalde lockergegevens blijven wel bewaard. Werkt ook zonder `ENCRYPTION_KEY`.
 - 🔗 **Blijvend**: de bot bewaart een versleutelde inlogsleutel. `/epic ontkoppelen` verwijdert die, ook bij Epic.
 
+**Meerdere accounts (premium):** gratis gebruikers hebben één blijvende koppeling; een nieuw account vervangt het oude. Met premium kun je tot 10 accounts blijvend koppelen. Het eerste is je ⭐ hoofdaccount: dat gebruiken `/locker`, `/stw` en de creator code. Wisselen kan met `/epic hoofdaccount`, en `/stw grondstoffen alle_accounts:True` toont alle accounts tegelijk. Bij `/epic ontkoppelen` kies je welk account, of **Alle accounts**.
+
 De bot ziet nooit een wachtwoord. Iedereen kan alleen zijn eigen account koppelen en bekijken.
 
 **Privacy:** bij `/locker toon @iemand` zie je alleen de items en de waarde. Epic-naam, gekochte V-bucks en saldo zie je alleen bij je eigen locker.
 
-**Limieten:** `/locker synchroniseren` werkt 1× per 5 minuten per persoon, `/stw info`/`profiel`/`founders` 1× per minuut, `/locker toon`, `/shop` en `/stw vbucks`/`missies` 1× per 30 seconden.
+**Limieten:** `/locker synchroniseren` werkt 1× per 5 minuten per persoon, `/stw info`/`profiel`/`founders`/`grondstoffen` 1× per minuut, `/locker toon`, `/shop` en `/stw vbucks`/`missies` 1× per 30 seconden.
 
 ## Verlanglijstjes
 

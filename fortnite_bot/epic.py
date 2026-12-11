@@ -275,8 +275,18 @@ REWARD_NAMES = {
     "accountresource:reagent_c_t02": "Lightning in a Bottle",
     "accountresource:reagent_c_t03": "Eye of the Storm",
     "accountresource:reagent_c_t04": "Storm Shard",
-    "accountresource:reagent_evolverarity_vr": "Epic PERK-UP!",
-    "accountresource:reagent_evolverarity_sr": "Legendary PERK-UP!",
+    "accountresource:reagent_evolverarity_r": "Rare Flux",
+    "accountresource:reagent_evolverarity_vr": "Epic Flux",
+    "accountresource:reagent_evolverarity_sr": "Legendary Flux",
+    "accountresource:reagent_alteration_upgrade_uc": "Uncommon PERK-UP!",
+    "accountresource:reagent_alteration_upgrade_r": "Rare PERK-UP!",
+    "accountresource:reagent_alteration_upgrade_vr": "Epic PERK-UP!",
+    "accountresource:reagent_alteration_upgrade_sr": "Legendary PERK-UP!",
+    "accountresource:reagent_alteration_generic": "RE-PERK!",
+    "accountresource:reagent_alteration_ele_fire": "Fire-UP!",
+    "accountresource:reagent_alteration_ele_water": "Frost-UP!",
+    "accountresource:reagent_alteration_ele_nature": "Amp-UP!",
+    "accountresource:currency_xrayllama": "X-Ray-ticket",
     "accountresource:reagent_people": "Training Manual",
     "accountresource:reagent_weapons": "Weapon Designs",
     "accountresource:reagent_traps": "Trap Designs",
@@ -425,6 +435,48 @@ def building_materials(theater0: dict) -> dict[str, int]:
         if key:
             mats[key] += int(it.get("quantity") or 0)
     return mats
+
+
+# Volgorde en emoji voor /stw grondstoffen
+RESOURCE_ORDER = [
+    ("accountresource:eventcurrency_scaling", "🪙"),
+    ("accountresource:currency_xrayllama", "🎫"),
+    ("accountresource:reagent_people", "📘"),
+    ("accountresource:reagent_weapons", "🔫"),
+    ("accountresource:reagent_traps", "🪤"),
+    ("accountresource:reagent_c_t01", "💧"),
+    ("accountresource:reagent_c_t02", "⚡"),
+    ("accountresource:reagent_c_t03", "👁️"),
+    ("accountresource:reagent_c_t04", "💎"),
+    ("accountresource:reagent_evolverarity_r", "🔷"),
+    ("accountresource:reagent_evolverarity_vr", "🟣"),
+    ("accountresource:reagent_evolverarity_sr", "🟠"),
+    ("accountresource:reagent_alteration_upgrade_uc", "⬆️"),
+    ("accountresource:reagent_alteration_upgrade_r", "⬆️"),
+    ("accountresource:reagent_alteration_upgrade_vr", "⬆️"),
+    ("accountresource:reagent_alteration_upgrade_sr", "⬆️"),
+    ("accountresource:reagent_alteration_generic", "🔄"),
+    ("accountresource:reagent_alteration_ele_fire", "🔥"),
+    ("accountresource:reagent_alteration_ele_water", "❄️"),
+    ("accountresource:reagent_alteration_ele_nature", "🌿"),
+    ("accountresource:heroxp", "🦸"),
+    ("accountresource:schematicxp", "📐"),
+    ("accountresource:personnelxp", "👥"),
+]
+
+
+def account_resources(campaign: dict) -> list[tuple[str, str, int]]:
+    """STW-grondstoffen uit het campaign-profiel: [(emoji, naam, aantal)], alleen wat je hebt."""
+    totals: dict[str, int] = {}
+    for it in (campaign.get("items") or {}).values():
+        t = (it.get("templateId") or "").lower()
+        if t.startswith("accountresource:"):
+            totals[t] = totals.get(t, 0) + int(it.get("quantity") or 0)
+    return [
+        (emoji, REWARD_NAMES[t], totals[t])
+        for t, emoji in RESOURCE_ORDER
+        if totals.get(t)
+    ]
 
 
 def mask_name(name: str) -> str:

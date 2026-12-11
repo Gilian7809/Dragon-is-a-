@@ -158,6 +158,8 @@ class FortniteBot(commands.Bot):
     async def on_app_command_error(
         self, interaction: discord.Interaction, error: app_commands.AppCommandError
     ) -> None:
+        if isinstance(error, app_commands.CommandInvokeError) and isinstance(error.original, NotPremium):
+            error = error.original  # premium-check binnen een commando
         if isinstance(error, NotPremium):
             msg = "⭐ Dit is een premium-functie."
             if self.premium_info:

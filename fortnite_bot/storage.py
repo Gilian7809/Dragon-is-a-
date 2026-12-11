@@ -18,13 +18,15 @@ CREATE TABLE IF NOT EXISTS prices (
     price       INTEGER NOT NULL,
     last_seen   TEXT    NOT NULL
 );
-CREATE TABLE IF NOT EXISTS epic_accounts (
-    user_id      INTEGER PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS epic_links (
+    user_id      INTEGER NOT NULL,
     account_id   TEXT NOT NULL,
     display_name TEXT NOT NULL,
     device_id    TEXT NOT NULL,
     secret_enc   TEXT NOT NULL,
-    linked_at    TEXT NOT NULL
+    linked_at    TEXT NOT NULL,
+    is_main      INTEGER NOT NULL DEFAULT 0,  -- hoofdaccount: gebruikt voor /locker, /stw, creator code
+    PRIMARY KEY (user_id, account_id)
 );
 CREATE TABLE IF NOT EXISTS premium (
     user_id    INTEGER PRIMARY KEY,
@@ -75,7 +77,17 @@ class Storage:
         self.db.commit()
 
     def _migrate(self) -> None:
-        """Kolommen toevoegen aan databases van een oudere versie."""
+        """Databases van een oudere versie bijwerken."""
+        # Oude tabel (één account per gebruiker) overzetten naar epic_links
+        old = self.db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='epic_accounts'"
+        ).fetchone()
+        if old:
+            self.db.execute(
+                "INSERT OR IGNORE INTO epic_links "
+                "SELECT user_id, account_id, display_name, device_id, secret_enc, linked_at, 1 FROM epic_accounts"
+            )
+            self.db.execute("DROP TABLE epic_accounts")
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(sac_watch)")}
         for name in ("enabled", "points_spent", "points_bonus"):
             if name not in cols:
@@ -282,29 +294,64 @@ class Storage:
     # ---- Epic-koppelingen ----
     def link_epic(self, user_id: int, account_id: str, display_name: str,
                   device_id: str, secret_enc: str) -> None:
+        """Account toevoegen (of bijwerken). Het eerste account wordt het hoofdaccount."""
+        has_main = self.db.execute(
+            "SELECT 1 FROM epic_links WHERE user_id = ? AND is_main = 1 AND account_id != ?", (user_id, account_id)
+        ).fetchone()
         self.db.execute(
-            "INSERT INTO epic_accounts VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET "
-            "account_id=excluded.account_id, display_name=excluded.display_name, "
-            "device_id=excluded.device_id, secret_enc=excluded.secret_enc, linked_at=excluded.linked_at",
+            "INSERT INTO epic_links VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, account_id) DO UPDATE SET "
+            "display_name=excluded.display_name, device_id=excluded.device_id, "
+            "secret_enc=excluded.secret_enc, linked_at=excluded.linked_at",
             (user_id, account_id, display_name, device_id, secret_enc,
-             datetime.now(timezone.utc).isoformat()),
+             datetime.now(timezone.utc).isoformat(), 0 if has_main else 1),
         )
+        if not has_main:
+            self.db.execute("UPDATE epic_links SET is_main = (account_id = ?) WHERE user_id = ?", (account_id, user_id))
         self.db.commit()
 
-
     def get_epic(self, user_id: int) -> tuple[str, str, str, str] | None:
-        """(account_id, display_name, device_id, secret_enc) of None."""
+        """Hoofdaccount: (account_id, display_name, device_id, secret_enc) of None."""
         return self.db.execute(
-            "SELECT account_id, display_name, device_id, secret_enc FROM epic_accounts WHERE user_id = ?",
+            "SELECT account_id, display_name, device_id, secret_enc FROM epic_links "
+            "WHERE user_id = ? ORDER BY is_main DESC, linked_at LIMIT 1",
             (user_id,),
         ).fetchone()
 
+    def list_epic(self, user_id: int) -> list[tuple[str, str, str, str, bool]]:
+        """Alle gekoppelde accounts: (account_id, display_name, device_id, secret_enc, is_main)."""
+        rows = self.db.execute(
+            "SELECT account_id, display_name, device_id, secret_enc, is_main FROM epic_links "
+            "WHERE user_id = ? ORDER BY is_main DESC, linked_at",
+            (user_id,),
+        ).fetchall()
+        return [(a, n, d, sec, bool(m)) for a, n, d, sec, m in rows]
 
-    def unlink_epic(self, user_id: int) -> bool:
-        cur = self.db.execute("DELETE FROM epic_accounts WHERE user_id = ?", (user_id,))
+    def unlink_epic(self, user_id: int, account_id: str | None = None) -> bool:
+        """Eén account (of zonder account_id: alle accounts) ontkoppelen."""
+        if account_id is None:
+            cur = self.db.execute("DELETE FROM epic_links WHERE user_id = ?", (user_id,))
+        else:
+            cur = self.db.execute(
+                "DELETE FROM epic_links WHERE user_id = ? AND account_id = ?", (user_id, account_id)
+            )
+        # Hoofdaccount weg? Dan wordt het oudste overgebleven account het hoofdaccount
+        if not self.db.execute("SELECT 1 FROM epic_links WHERE user_id = ? AND is_main = 1", (user_id,)).fetchone():
+            self.db.execute(
+                "UPDATE epic_links SET is_main = 1 WHERE rowid = "
+                "(SELECT rowid FROM epic_links WHERE user_id = ? ORDER BY linked_at LIMIT 1)",
+                (user_id,),
+            )
         self.db.commit()
         return cur.rowcount > 0
 
+    def set_main_epic(self, user_id: int, account_id: str) -> bool:
+        if not self.db.execute(
+            "SELECT 1 FROM epic_links WHERE user_id = ? AND account_id = ?", (user_id, account_id)
+        ).fetchone():
+            return False
+        self.db.execute("UPDATE epic_links SET is_main = (account_id = ?) WHERE user_id = ?", (account_id, user_id))
+        self.db.commit()
+        return True
 
     # ---- premium ----
     def grant_premium(self, user_id: int, until: datetime | None, granted_by: int,

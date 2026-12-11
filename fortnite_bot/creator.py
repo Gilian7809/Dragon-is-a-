@@ -142,7 +142,7 @@ class CreatorCode(commands.Cog):
             cc = await self.bot.epic.query_profile(auth, "common_core")
         except EpicError as e:
             if e.code == INVALID_LOGIN:
-                self.storage.unlink_epic(user_id)
+                self.storage.unlink_epic(user_id, auth.account_id)
                 self.storage.sac_disable(user_id)
             else:
                 log.info("SAC: profiel van %s ophalen mislukt: %s", user_id, e.code)
