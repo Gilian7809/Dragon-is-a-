@@ -18,6 +18,8 @@ Een Discord-bot in Python die je Fortnite-locker als afbeelding laat zien, inclu
 | `/stw missies [alles]` | Mission alerts met de beste beloningen (V-bucks, legendary, PERK-UP) |
 | `/stw profiel` | Je STW-profiel: commander level, research, aantal heroes, daily quests |
 | `/stw founders` ⭐ | **Premium:** welk Founder's Pack je hebt en je ongebruikte founders codes |
+| `/creatorcode aanmelden` / `afmelden` / `status` | Bedankbericht als je V-bucks uitgeeft met de creator code (opt-in) |
+| `/creatorcode top` | Top supporters van de creator code |
 | `/premium status` | Of je premium hebt en tot wanneer |
 | `/premiumbeheer geven` / `afnemen` / `lijst` | Alleen voor de eigenaar: premium uitdelen |
 
@@ -76,6 +78,18 @@ De bot ziet nooit een wachtwoord. Iedereen kan alleen zijn eigen account koppele
 **Privacy:** bij `/locker toon @iemand` zie je alleen de items en de waarde. Epic-naam, gekochte V-bucks en saldo zie je alleen bij je eigen locker.
 
 **Limieten:** `/locker synchroniseren` werkt 1× per 5 minuten per persoon, `/stw info`/`profiel`/`founders` 1× per minuut, `/locker toon`, `/shop` en `/stw vbucks`/`missies` 1× per 30 seconden.
+
+## Creator code (Support-A-Creator)
+
+Vul in `.env` `CREATOR_CODE` (jouw code) en `SAC_CHANNEL_ID` (kanaal voor de bedankberichten) in.
+
+Epic vertelt een creator niet wie zijn code gebruikt. De bot ziet het dus alleen bij leden die:
+1. hun account **blijvend** hebben gekoppeld (`/epic koppelen` → Blijvend), en
+2. zelf `/creatorcode aanmelden` hebben gebruikt.
+
+Elke 5 minuten kijkt de bot in de aankoopgeschiedenis van die leden. Geven ze V-bucks uit terwijl jouw code is ingesteld, dan plaatst de bot een bedankbericht met wat ze kochten (of cadeau gaven). Oude aankopen van vóór het aanmelden worden niet gemeld. Met `/creatorcode afmelden` stopt dit meteen. `/creatorcode top` toont wie het meest gesteund heeft.
+
+Cadeaus en niet-Battle Royale-items (zoals Jam Tracks) heb ik niet tegen het echte Epic kunnen testen: de namen kunnen er minder mooi uitzien.
 
 ## Premium
 

@@ -25,6 +25,7 @@ from .render import RARITY_COLORS, Tile, render_grid, sort_key
 from .storage import Storage
 from .premium import NotOwner, NotPremium, Premium
 from .stw import SaveTheWorld
+from .creator import CreatorCode
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +47,8 @@ class Config:
     bot_auth: DeviceAuth | None = None
     stw_channel_id: int | None = None
     premium_info: str | None = None
+    creator_code: str | None = None
+    sac_channel_id: int | None = None
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -72,6 +75,8 @@ class Config:
             bot_auth=bot_auth,
             stw_channel_id=opt_int("STW_CHANNEL_ID"),
             premium_info=os.getenv("PREMIUM_INFO") or None,
+            creator_code=(os.getenv("CREATOR_CODE") or "").strip() or None,
+            sac_channel_id=opt_int("SAC_CHANNEL_ID"),
         )
 
 
@@ -112,6 +117,7 @@ class FortniteBot(commands.Bot):
         await self.add_cog(Fortnite(self))
         await self.add_cog(SaveTheWorld(self))
         await self.add_cog(Premium(self))
+        await self.add_cog(CreatorCode(self))
         if self.config.dev_guild:
             guild = discord.Object(id=self.config.dev_guild)
             self.tree.copy_global_to(guild=guild)
@@ -120,6 +126,10 @@ class FortniteBot(commands.Bot):
         else:
             await self.tree.sync()
             log.info("Commands globaal gesynct (kan tot een uur duren)")
+
+    @staticmethod
+    def vbucks_emoji() -> str:
+        return vb()
 
     async def on_app_command_error(
         self, interaction: discord.Interaction, error: app_commands.AppCommandError

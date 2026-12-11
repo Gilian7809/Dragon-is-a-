@@ -224,6 +224,16 @@ class EpicClient:
         changes = data.get("profileChanges") or []
         return changes[0].get("profile", {}) if changes else {}
 
+    async def account_names(self, auth: DeviceAuth, account_ids: list[str]) -> dict[str, str]:
+        """Epic-namen bij account-ID's (bv. de ontvanger van een cadeau)."""
+        if not account_ids:
+            return {}
+        data = await self._authed(
+            auth, "GET", f"{ACCOUNT_URL}/public/account",
+            params=[("accountId", a) for a in account_ids[:100]],
+        )
+        return {d["id"]: d.get("displayName", "") for d in data or [] if d.get("id")}
+
     async def friend_codes(self, auth: DeviceAuth, platform: str = "epic") -> list[dict]:
         """Ongebruikte founders codes. platform: "epic" (pc) of "xbox"."""
         data = await self._authed(
@@ -471,6 +481,63 @@ def account_stats(common_core: dict) -> AccountStats:
         if (it.get("templateId") or "").lower().startswith("currency:mtx")
     )
     return AccountStats(sorted(packs.items()), balance)
+
+
+# ---------- Support-A-Creator ----------
+@dataclass
+class Purchase:
+    id: str
+    date: datetime | None
+    vbucks: int
+    items: list[str]  # templateIds, bv. "AthenaCharacter:cid_028"
+    gift_to: str | None = None  # account-ID van de ontvanger
+
+
+def creator_code(common_core: dict) -> str | None:
+    """De creator code die dit account nu steunt (of None)."""
+    attrs = (common_core.get("stats") or {}).get("attributes") or {}
+    return attrs.get("mtx_affiliate") or None
+
+
+def purchases(common_core: dict) -> list[Purchase]:
+    """Aankopen met V-bucks: winkelaankopen én cadeaus (als Epic die meestuurt)."""
+    attrs = (common_core.get("stats") or {}).get("attributes") or {}
+    result: list[Purchase] = []
+    for p in (attrs.get("mtx_purchase_history") or {}).get("purchases") or []:
+        pid = p.get("purchaseId")
+        if not pid:
+            continue
+        result.append(Purchase(
+            id=pid,
+            date=_parse_time(p.get("purchaseDate")),
+            vbucks=int(p.get("totalMtxPaid") or 0),
+            items=[i.get("itemType", "") for i in p.get("lootResult") or [] if i.get("itemType")],
+        ))
+    # Cadeaus staan apart. Het precieze formaat is niet officieel gedocumenteerd; we lezen
+    # wat er is en slaan over wat ontbreekt.
+    for g in (attrs.get("gift_history") or {}).get("gifts") or []:
+        date = g.get("date") or ""
+        to = g.get("toAccountId") or ""
+        offer = g.get("offerId") or ""
+        if not (date and to):
+            continue
+        result.append(Purchase(
+            id=f"gift:{to}:{date}",
+            date=_parse_time(date),
+            vbucks=int(g.get("totalMtxPaid") or g.get("mtxPaid") or 0),
+            items=[i.get("itemType", "") for i in g.get("lootList") or g.get("lootResult") or []
+                   if i.get("itemType")] or ([f"Offer:{offer}"] if offer else []),
+            gift_to=to,
+        ))
+    return result
+
+
+def pretty_item(template_id: str) -> str:
+    """'SparksSong:sid_green_hill_zone' -> 'green hill zone' (als we de naam niet kennen)."""
+    _, _, rest = template_id.partition(":")
+    rest = rest or template_id
+    rest = re.sub(r"^(cid|bid|eid|sid|spid|lsid|pickaxe_id|glider_id|wrap)_", "", rest, flags=re.I)
+    return rest.replace("_", " ").strip() or template_id
 
 
 # ---------- Founders ----------

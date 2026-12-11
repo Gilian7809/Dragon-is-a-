@@ -38,6 +38,13 @@ CREATE TABLE IF NOT EXISTS account_stats (
     data       TEXT NOT NULL,      -- JSON
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sac_watch (
+    user_id    INTEGER PRIMARY KEY,
+    seen       TEXT NOT NULL DEFAULT '[]',  -- JSON-lijst van al geziene aankoop-ID's
+    baseline   INTEGER NOT NULL DEFAULT 0,  -- 1 zodra de bestaande aankopen zijn ingelezen
+    total      INTEGER NOT NULL DEFAULT 0,  -- V-bucks uitgegeven met de code (via de bot gezien)
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -98,6 +105,42 @@ class Storage:
             "SELECT data, updated_at FROM account_stats WHERE user_id = ?", (user_id,)
         ).fetchone()
         return (json.loads(row[0]), datetime.fromisoformat(row[1])) if row else None
+
+    # ---- Support-A-Creator ----
+    def sac_enable(self, user_id: int) -> bool:
+        cur = self.db.execute(
+            "INSERT OR IGNORE INTO sac_watch (user_id, created_at) VALUES (?, ?)",
+            (user_id, datetime.now(timezone.utc).isoformat()),
+        )
+        self.db.commit()
+        return cur.rowcount > 0
+
+    def sac_disable(self, user_id: int) -> bool:
+        cur = self.db.execute("DELETE FROM sac_watch WHERE user_id = ?", (user_id,))
+        self.db.commit()
+        return cur.rowcount > 0
+
+    def sac_users(self) -> list[int]:
+        return [r[0] for r in self.db.execute("SELECT user_id FROM sac_watch").fetchall()]
+
+    def sac_get(self, user_id: int) -> tuple[list[str], bool, int] | None:
+        """(geziene aankoop-ID's, baseline gedaan, totaal V-bucks) of None."""
+        row = self.db.execute(
+            "SELECT seen, baseline, total FROM sac_watch WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        return (json.loads(row[0]), bool(row[1]), row[2]) if row else None
+
+    def sac_update(self, user_id: int, seen: list[str], add_total: int = 0) -> None:
+        self.db.execute(
+            "UPDATE sac_watch SET seen = ?, baseline = 1, total = total + ? WHERE user_id = ?",
+            (json.dumps(seen[-500:]), add_total, user_id),
+        )
+        self.db.commit()
+
+    def sac_top(self, limit: int = 10) -> list[tuple[int, int]]:
+        return self.db.execute(
+            "SELECT user_id, total FROM sac_watch WHERE total > 0 ORDER BY total DESC LIMIT ?", (limit,)
+        ).fetchall()
 
     # ---- prijzen ----
     def set_price(self, cosmetic_id: str, price: int, seen: str) -> None:
