@@ -27,6 +27,7 @@ from .premium import NotOwner, NotPremium, Premium
 from .stw import SaveTheWorld
 from .creator import CreatorCode
 from .wishlist import Wishlist
+from .joinqueue import JoinQueue
 
 log = logging.getLogger(__name__)
 
@@ -55,12 +56,26 @@ class Config:
     reward_month_points: int = 250        # punten voor 1 maand premium
     reward_year_points: int = 2500        # punten voor 1 jaar premium
     support_tiers: list[tuple[int, int]] = field(default_factory=list)  # (V-bucks, rol-ID)
+    # !join-wachtrij (Twitch + Discord)
+    twitch_client_id: str | None = None
+    twitch_channel: str | None = None
+    jq_channel_id: int | None = None      # privékanaal waar de gekozen Epic-namen komen
+    jq_min_follow_days: int = 7
+    jq_min_account_days: int = 30
+    jq_subs_only: bool = False
+    jq_cooldown_rounds: int = 1           # na gekozen worden zoveel rondes overslaan
+    jq_sub_weight: int = 1                # 2 = subs hebben 2x zoveel kans
+    jq_max: int = 1000
 
     @classmethod
     def from_env(cls) -> "Config":
         def opt_int(name: str) -> int | None:
             v = os.getenv(name, "").strip()
             return int(v) if v else None
+
+        def opt_int_default(name: str, default: int) -> int:
+            v = opt_int(name)
+            return default if v is None else v  # 0 mag (= uit)
 
         token = os.getenv("DISCORD_TOKEN", "").strip()
         if not token:
@@ -88,6 +103,15 @@ class Config:
             reward_month_points=opt_int("REWARD_MONTH_POINTS") or 250,
             reward_year_points=opt_int("REWARD_YEAR_POINTS") or 2500,
             support_tiers=parse_tiers(os.getenv("SUPPORT_TIERS", "")),
+            twitch_client_id=(os.getenv("TWITCH_CLIENT_ID") or "").strip() or None,
+            twitch_channel=(os.getenv("TWITCH_CHANNEL") or "").strip().lstrip("#").lower() or None,
+            jq_channel_id=opt_int("JOIN_CHANNEL_ID"),
+            jq_min_follow_days=opt_int_default("JOIN_MIN_FOLLOW_DAYS", 7),
+            jq_min_account_days=opt_int_default("JOIN_MIN_ACCOUNT_DAYS", 30),
+            jq_subs_only=os.getenv("JOIN_SUBS_ONLY", "").strip().lower() in ("1", "true", "ja", "yes"),
+            jq_cooldown_rounds=opt_int_default("JOIN_COOLDOWN_ROUNDS", 1),
+            jq_sub_weight=opt_int_default("JOIN_SUB_WEIGHT", 1),
+            jq_max=opt_int_default("JOIN_MAX", 1000),
         )
 
 
@@ -142,6 +166,7 @@ class FortniteBot(commands.Bot):
         await self.add_cog(Premium(self))
         await self.add_cog(CreatorCode(self))
         await self.add_cog(Wishlist(self))
+        await self.add_cog(JoinQueue(self))
         if self.config.dev_guild:
             guild = discord.Object(id=self.config.dev_guild)
             self.tree.copy_global_to(guild=guild)

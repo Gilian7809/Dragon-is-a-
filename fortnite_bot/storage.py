@@ -58,6 +58,27 @@ CREATE TABLE IF NOT EXISTS sac_purchases (
     refunded_at  TEXT,              -- gezet zodra de bot ziet dat hij is teruggestuurd
     PRIMARY KEY (user_id, purchase_id)
 );
+CREATE TABLE IF NOT EXISTS jq_entries (       -- !join-wachtrij
+    platform  TEXT NOT NULL,                     -- 'twitch' of 'discord'
+    user_id   TEXT NOT NULL,
+    display   TEXT NOT NULL,
+    epic      TEXT NOT NULL,
+    sub       INTEGER NOT NULL DEFAULT 0,
+    joined_at TEXT NOT NULL,
+    PRIMARY KEY (platform, user_id)
+);
+CREATE TABLE IF NOT EXISTS jq_blocked (
+    kind     TEXT NOT NULL,                      -- 'twitch', 'discord' of 'epic'
+    value    TEXT NOT NULL,                      -- naam/ID in kleine letters
+    added_at TEXT NOT NULL,
+    PRIMARY KEY (kind, value)
+);
+CREATE TABLE IF NOT EXISTS jq_played (
+    platform TEXT NOT NULL,
+    user_id  TEXT NOT NULL,
+    round    INTEGER NOT NULL,                   -- in welke ronde iemand het laatst gekozen is
+    PRIMARY KEY (platform, user_id)
+);
 CREATE TABLE IF NOT EXISTS wishlist (
     user_id     INTEGER NOT NULL,
     cosmetic_id TEXT    NOT NULL,

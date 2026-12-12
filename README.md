@@ -122,6 +122,45 @@ Alleen de eigenaar(s) kunnen dit. Dat zijn de ID's in `OWNER_IDS`, of anders de 
 
 Let op: Epic's fan content-beleid beperkt geld verdienen met Fortnite-content. Een betaalde bot die hun onofficiële API gebruikt, is dus voor eigen risico.
 
+## Twitch !join-wachtrij (custom games)
+
+Kijkers melden zich aan in de **Twitch-chat** (`!join EpicNaam`) of in **Discord** (met een knop). De host kiest willekeurig spelers. De Epic-namen van de gekozen spelers komen alleen in een **privékanaal** in Discord, niet in de openbare chat.
+
+**Commando's in de Twitch-chat**
+
+| Wie | Commando | Wat het doet |
+|---|---|---|
+| Iedereen | `!join EpicNaam` | Aanmelden (of je Epic-naam aanpassen) |
+| Iedereen | `!uit` / `!leave` | Afmelden |
+| Iedereen | `!wachtrij` / `!plek` | Of je erin staat en hoeveel mensen er zijn |
+| Streamer en mods | `!open` / `!dicht` | Wachtrij open of dicht |
+| Streamer en mods | `!kies 10` | 10 willekeurige spelers kiezen |
+| Streamer en mods | `!leeg` | Wachtrij leegmaken |
+| Streamer en mods | `!blokkeer naam` / `!deblokkeer naam` | Iemand (bijv. een streamsniper) blokkeren |
+
+De bot antwoordt niet op elke `!join` (dat zou de chat volspammen), maar zet elke 20 seconden een samenvatting in de chat. Alleen bij een probleem (bijvoorbeeld "volg eerst het kanaal") krijgt iemand direct antwoord.
+
+**In Discord** (alleen voor beheerders, met *Server beheren*):
+`/wachtrij paneel` plaatst een paneel met **Meedoen** / **Afmelden** voor Discord-leden. Verder `/wachtrij open`, `sluit`, `kies`, `toon` (met Epic-namen, alleen voor jou), `leeg`, `blokkeer` (Twitch-naam, Discord-ID of Epic-naam), `deblokkeer` en `geblokkeerd`.
+
+**Tegen streamsnipers en griefers**
+- Alleen wie het kanaal minstens 7 dagen volgt (`JOIN_MIN_FOLLOW_DAYS`) en een Twitch-account heeft van minstens 30 dagen (`JOIN_MIN_ACCOUNT_DAYS`). Of alleen subs (`JOIN_SUBS_ONLY=true`).
+- Blokkeren op Twitch-naam, Discord-ID of Epic-naam. Een Epic-naam kan maar één keer in de wachtrij.
+- Wie net gekozen is, slaat een ronde over (`JOIN_COOLDOWN_ROUNDS`), zodat ook anderen een kans krijgen.
+- Optioneel meer kans voor subs (`JOIN_SUB_WEIGHT=2`).
+- Gebruik dit samen met een custom key of een privé-party: deel de key alleen met de gekozen spelers.
+
+**Instellen (eenmalig)**
+1. Ga naar **dev.twitch.tv/console**, log in en klik op **Register Your Application**.
+   - Naam: iets als "Custom games wachtrij". *OAuth Redirect URL*: `http://localhost`. *Category*: Chat Bot. **Client Type: Public**.
+   - Kopieer de **Client ID** en zet die in `.env` bij `TWITCH_CLIENT_ID`.
+2. Zet `TWITCH_CHANNEL` op de kanaalnaam van de streamer en `JOIN_CHANNEL_ID` op een privékanaal in Discord.
+3. Draai `python -m fortnite_bot.setup_twitch` en log in op twitch.tv (met het kanaal van de streamer, of een apart bot-account). Je krijgt een code die je op de site invult; de bot ziet nooit een wachtwoord.
+4. Gebruik je een apart bot-account? Maak het dan moderator met `/mod botnaam` in de chat. Anders kan de bot niet zien hoelang iemand volgt (de volgcheck gaat dan vanzelf uit).
+5. Start de bot. In het logboek zie je "Twitch: verbonden met #kanaal".
+
+Het Twitch-token staat in `data/twitch_token.json` (versleuteld als `ENCRYPTION_KEY` is ingesteld). De bot vraagt alleen: chat lezen, chat sturen en volgers bekijken.
+
 ## Fortnite-maps (fashion show en hide and seek)
 
 In de map `fortnite_maps/` staan twee eigen spelmodi voor UEFN, waarin alleen de host het spel bedient: een fashion show en hide and seek. Ze staan los van de Discord-bot. Zie `fortnite_maps/README.md`.
