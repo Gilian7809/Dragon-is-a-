@@ -122,6 +122,10 @@ Alleen de eigenaar(s) kunnen dit. Dat zijn de ID's in `OWNER_IDS`, of anders de 
 
 Let op: Epic's fan content-beleid beperkt geld verdienen met Fortnite-content. Een betaalde bot die hun onofficiële API gebruikt, is dus voor eigen risico.
 
+## Fortnite-maps (fashion show en hide and seek)
+
+In de map `fortnite_maps/` staan twee eigen spelmodi voor UEFN, waarin alleen de host het spel bedient: een fashion show en hide and seek. Ze staan los van de Discord-bot. Zie `fortnite_maps/README.md`.
+
 ## Eigen lettertype (optioneel)
 
 Zet `bold.ttf` en/of `regular.ttf` in een map `fonts/` naast deze README. Dan gebruikt de bot dat lettertype in plaats van het standaardlettertype.
