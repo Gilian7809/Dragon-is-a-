@@ -547,3 +547,35 @@ def test_session_resets_after_long_break():
     old = (datetime.now(timezone.utc) - SESSION_GAP - timedelta(minutes=1)).isoformat()
     q.storage.set_meta("jq_last_pick", old)
     assert q.games("twitch", "1") == 0                    # 8 uur niets gekozen = nieuwe stream
+
+
+async def test_twitch_only_registration():
+    said = []
+    q = make_queue()
+    q.set_open(False)
+    bot = TwitchJoinBot(q, FakeHelix(follow_days=30), "kanaal", JoinRules(7, 30, False))
+    bot.say = said.append
+
+    await bot.on_message(msg("!registreer Kijker FN", user_id="t1", name="Kijker"))
+    assert "geregistreerd als Kijker FN" in said[-1]
+    await bot.on_message(msg("!registreer Stil", user_id="t2", name="Stil"))
+    await bot.on_message(msg("!registratie", user_id="t1", name="Kijker"))
+    assert "Kijker FN" in said[-1]
+
+    # t2 was actief, maar we doen alsof dat lang geleden is: geen plek voor afwezigen
+    bot.last_seen["t2"] = (bot.last_seen["t2"][0] - 3600, "Stil")
+    await bot.on_message(msg("!open", user_id="m", name="Mod", badges="moderator/1"))
+    assert "1 geregistreerde" in said[-1]
+    assert q.get("twitch", "t1").epic == "Kijker FN" and q.get("twitch", "t2") is None
+
+    # !join zonder naam werkt voor wie geregistreerd is
+    await bot.on_message(msg("!join", user_id="t2", name="Stil"))
+    assert q.get("twitch", "t2").epic == "Stil"
+
+    await bot.on_message(msg("!uitschrijven", user_id="t1", name="Kijker"))
+    assert q.registration_for_twitch("t1") is None and q.get("twitch", "t1") is None
+
+    # zelfde regels als !join: te nieuwe volger mag zich niet registreren
+    bot.helix = FakeHelix(follow_days=1)
+    await bot.on_message(msg("!registreer Nieuw", user_id="t3", name="Nieuw"))
+    assert "7 dagen" in said[-1] and q.registration_for_twitch("t3") is None

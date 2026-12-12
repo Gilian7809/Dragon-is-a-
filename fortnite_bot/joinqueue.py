@@ -237,7 +237,7 @@ class JoinQueue(commands.GroupCog, group_name="wachtrij", group_description="!jo
 
     @app_commands.command(name="open", description="Zet de wachtrij open")
     async def open_(self, interaction: discord.Interaction):
-        auto = self.wachtrij.open()
+        auto = self.wachtrij.open(self.twitch.active_viewers() if self.twitch else None)
         extra = f" ({auto} geregistreerde spelers staan er al in)" if auto else ""
         if self.twitch:
             self.twitch.say(f"🎮 De wachtrij is open!{extra} Meedoen: !join JouwEpicNaam")
@@ -324,8 +324,13 @@ class JoinQueue(commands.GroupCog, group_name="wachtrij", group_description="!jo
                  for did, _, epic, v, a in regs[:60]]
         if len(regs) > 60:
             lines.append(f"… en nog {len(regs) - 60}")
-        e = discord.Embed(title=f"Geregistreerd: {len(regs)} ({verified} bevestigd, {auto} automatisch)",
-                          description="\n".join(lines) or "Nog niemand.", color=JQ_COLOR)
+        tw = self.wachtrij.twitch_registrations()
+        if tw:
+            lines.append(f"\n**Via Twitch-chat ({len(tw)}):** " + ", ".join(
+                f"{discord.utils.escape_markdown(epic)} (@{login})" for _, login, epic, _ in tw[:40]))
+        e = discord.Embed(title=f"Geregistreerd: {len(regs)} via Discord ({verified} bevestigd, {auto} automatisch)"
+                                f" · {len(tw)} via Twitch",
+                          description="\n".join(lines)[:4000] or "Nog niemand.", color=JQ_COLOR)
         await interaction.response.send_message(embed=e, ephemeral=True)
 
     @app_commands.command(name="geblokkeerd", description="Lijst van geblokkeerde namen")

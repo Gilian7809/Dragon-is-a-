@@ -88,6 +88,13 @@ CREATE TABLE IF NOT EXISTS jq_links (         -- Twitch-account gekoppeld aan Di
     discord_id   INTEGER NOT NULL,
     linked_at    TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS jq_registered_twitch (  -- registratie via de Twitch-chat (zonder Discord)
+    twitch_id     TEXT PRIMARY KEY,
+    login         TEXT NOT NULL,
+    epic          TEXT NOT NULL,
+    auto_join     INTEGER NOT NULL DEFAULT 1,
+    registered_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS jq_games (         -- hoe vaak iemand deze stream al gekozen is
     session  TEXT NOT NULL,
     platform TEXT NOT NULL,

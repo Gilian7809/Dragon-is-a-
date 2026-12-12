@@ -308,19 +308,60 @@ class Wachtrij:
         return [(d, n, e, bool(v), bool(a)) for d, n, e, v, a in rows]
 
     def registration_for_twitch(self, twitch_id: str) -> tuple[str, bool] | None:
-        """Geregistreerde Epic-naam van een Twitch-kijker die zijn Twitch aan Discord heeft gekoppeld."""
+        """Geregistreerde Epic-naam van een Twitch-kijker: via een gekoppeld Discord-account
+        (eventueel bevestigd), of anders via !registreer in de chat (niet bevestigd)."""
         row = self.db.execute(
             "SELECT r.epic, r.verified FROM jq_links l JOIN jq_registered r ON r.discord_id = l.discord_id "
             "WHERE l.twitch_id = ?", (twitch_id,),
         ).fetchone()
-        return (row[0], bool(row[1])) if row else None
+        if row:
+            return row[0], bool(row[1])
+        row = self.db.execute("SELECT epic FROM jq_registered_twitch WHERE twitch_id = ?", (twitch_id,)).fetchone()
+        return (row[0], False) if row else None
 
-    def open(self) -> int:
-        """Wachtrij openzetten en geregistreerde leden met 'automatisch meedoen' erin zetten.
+    # ---------- registratie via de Twitch-chat ----------
+    def register_twitch(self, twitch_id: str, login: str, epic_text: str) -> str | None:
+        epic = clean_epic_name(epic_text)
+        if not epic:
+            return None
+        self.db.execute(
+            "INSERT INTO jq_registered_twitch (twitch_id, login, epic, registered_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(twitch_id) DO UPDATE SET login = excluded.login, epic = excluded.epic",
+            (twitch_id, login, epic, datetime.now(timezone.utc).isoformat()),
+        )
+        self.db.commit()
+        return epic
+
+    def unregister_twitch(self, twitch_id: str) -> bool:
+        cur = self.db.execute("DELETE FROM jq_registered_twitch WHERE twitch_id = ?", (twitch_id,))
+        self.db.commit()
+        return cur.rowcount > 0
+
+    def twitch_registrations(self) -> list[tuple[str, str, str, bool]]:
+        """[(twitch_id, login, epic, auto_join)]"""
+        rows = self.db.execute(
+            "SELECT twitch_id, login, epic, auto_join FROM jq_registered_twitch ORDER BY registered_at"
+        ).fetchall()
+        return [(t, lg, e, bool(a)) for t, lg, e, a in rows]
+
+    def set_twitch_auto_join(self, twitch_id: str, value: bool) -> bool:
+        cur = self.db.execute("UPDATE jq_registered_twitch SET auto_join = ? WHERE twitch_id = ?",
+                              (int(value), twitch_id))
+        self.db.commit()
+        return cur.rowcount > 0
+
+    def open(self, active_twitch: dict[str, str] | None = None) -> int:
+        """Wachtrij openzetten en geregistreerde spelers met 'automatisch meedoen' erin zetten.
+        Discord-leden altijd; Twitch-kijkers (zonder Discord) alleen als ze net in de chat actief waren
+        (active_twitch: twitch_id -> weergavenaam), zodat er geen plekken naar afwezigen gaan.
         Geeft het aantal dat automatisch is toegevoegd."""
         self.set_open(True)
         added = 0
         for discord_id, display, epic, verified, auto in self.registrations():
             if auto and self.join("discord", str(discord_id), display, epic, verified=verified)[0] == "joined":
                 added += 1
+        for twitch_id, login, epic, auto in self.twitch_registrations():
+            if auto and active_twitch and twitch_id in active_twitch:
+                if self.join("twitch", twitch_id, active_twitch[twitch_id], epic)[0] == "joined":
+                    added += 1
         return added

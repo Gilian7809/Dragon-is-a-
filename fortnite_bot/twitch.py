@@ -387,6 +387,12 @@ class TwitchJoinBot:
         self.chat: ChatClient | None = None
         self.broadcaster_id: str | None = None
         self._joined_since = 0
+        self.last_seen: dict[str, tuple[float, str]] = {}  # twitch_id -> (tijd, naam): wie kijkt er nu
+
+    def active_viewers(self, minutes: int = 30) -> dict[str, str]:
+        """Wie de afgelopen tijd iets in de chat heeft gezegd (twitch_id -> naam)."""
+        limit = time.monotonic() - minutes * 60
+        return {uid: name for uid, (t, name) in self.last_seen.items() if t >= limit}
 
     def say(self, text: str) -> None:
         if self.chat:
@@ -435,6 +441,7 @@ class TwitchJoinBot:
         return None
 
     async def on_message(self, m: ChatMessage) -> None:
+        self.last_seen[m.user_id] = (time.monotonic(), m.display)
         text = m.text.strip()
         if not text.startswith("!"):
             return
@@ -476,6 +483,33 @@ class TwitchJoinBot:
                 self._joined_since += 1
             elif reply:
                 self.say(f"@{m.display} {reply}")
+        elif cmd in ("!registreer", "!register"):
+            if not rest:
+                self.say(f"@{m.display} typ !registreer JouwEpicNaam. Dan sta je bij elke customs automatisch "
+                         "in de wachtrij (als je in de chat actief bent).")
+                return
+            problem = await self.check_rules(m)
+            if problem:
+                self.say(f"@{m.display} {problem}")
+                return
+            epic = q.register_twitch(m.user_id, m.login, rest)
+            if not epic:
+                self.say(f"@{m.display} dat is geen geldige Epic-naam (3-16 tekens).")
+                return
+            self.say(f"@{m.display} geregistreerd als {epic}! Gaat de wachtrij open, dan sta je er automatisch in "
+                     "zolang je in de chat actief bent. Of typ gewoon !join.")
+            if q.is_open:
+                q.join("twitch", m.user_id, m.display, epic, sub=m.is_sub)
+        elif cmd in ("!uitschrijven", "!unregister"):
+            if q.unregister_twitch(m.user_id):
+                q.leave("twitch", m.user_id)
+                self.say(f"@{m.display} je registratie is verwijderd.")
+        elif cmd == "!registratie":
+            reg = q.registration_for_twitch(m.user_id)
+            if reg:
+                self.say(f"@{m.display} je bent geregistreerd als {reg[0]}{' (bevestigd)' if reg[1] else ''}.")
+            else:
+                self.say(f"@{m.display} je bent niet geregistreerd. Typ !registreer JouwEpicNaam")
         elif cmd == "!koppel" and self.on_link:
             reply = await self.on_link(m, rest)
             self.say(f"@{m.display} {reply}")
@@ -495,7 +529,7 @@ class TwitchJoinBot:
     async def mod_command(self, m: ChatMessage, cmd: str, rest: str) -> None:
         q = self.wachtrij
         if cmd == "!open":
-            auto = q.open()
+            auto = q.open(self.active_viewers())
             extra = f" ({auto} geregistreerde spelers staan er al in)" if auto else ""
             self.say(f"🎮 De wachtrij is open!{extra} Meedoen: !join JouwEpicNaam")
         elif cmd in ("!dicht", "!close"):

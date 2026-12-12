@@ -135,6 +135,8 @@ Kijkers melden zich aan in de **Twitch-chat** (`!join EpicNaam`) of in **Discord
 | Iedereen | `!wachtrij` / `!plek` | Of je erin staat en hoeveel mensen er zijn |
 | Streamer en mods | `!open` / `!dicht` | Wachtrij open of dicht |
 | Streamer en mods | `!kies 10` | 10 willekeurige spelers kiezen; ze krijgen een nieuwe custom key privé |
+| Iedereen | `!registreer EpicNaam` | Vast registreren zonder Discord (daarna volstaat `!join`) |
+| Iedereen | `!registratie` / `!uitschrijven` | Je registratie bekijken of verwijderen |
 | Iedereen | `!koppel 123456` | Twitch koppelen aan Discord (code via `/twitchkoppelen`) |
 | Streamer en mods | `!leeg` | Wachtrij leegmaken |
 | Streamer en mods | `!nieuwestream` | Iedereen weer op 0 keer gespeeld (gebeurt ook vanzelf na 8 uur zonder keuze) |
@@ -152,6 +154,11 @@ Discord-leden registreren zich één keer met `/customs registreren`:
 - Gaat de wachtrij open (`!open` of `/wachtrij open`), dan staan alle geregistreerde leden er **automatisch** in. Uitzetten kan met `/customs automatisch aan:False`; dan doe je mee met één klik op **Meedoen** in het paneel.
 - Wie ook zijn Twitch heeft gekoppeld (`/twitchkoppelen`), kan in de chat gewoon `!join` typen, zonder naam.
 - `/customs status` en `/customs uitschrijven` voor leden; `/wachtrij geregistreerd` toont de host wie er geregistreerd is.
+
+**Zonder Discord** registreren kijkers zich in de Twitch-chat met `!registreer EpicNaam`. Daarna:
+- Gaat de wachtrij open, dan staan ze er **automatisch** in, maar alleen als ze het afgelopen half uur iets in de chat hebben gezegd. Zo gaan er geen plekken naar mensen die niet kijken. Wie stil meekijkt, typt gewoon `!join` (zonder naam).
+- Hun Epic-naam is **niet bevestigd** (dat kan alleen via een Epic-koppeling in Discord). Met `JOIN_VERIFIED_ONLY=true` kunnen ze dus niet meedoen.
+- De key krijgen ze als Twitch-fluisterbericht (zie hieronder).
 
 **Eerlijk willekeurig kiezen**
 
