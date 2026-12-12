@@ -10,9 +10,11 @@ import random
 import re
 import secrets
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from .storage import Storage
+
+SESSION_GAP = timedelta(hours=8)  # zo lang niets gekozen = nieuwe stream (tellers op 0)
 
 # Epic-namen: 3-16 tekens, letters, cijfers, spatie, punt, streepje, underscore
 EPIC_NAME_RE = re.compile(r"^[\w .\-]{3,16}$", re.UNICODE)
@@ -26,6 +28,7 @@ class Entry:
     epic: str
     sub: bool
     joined_at: str
+    verified: bool = False
 
     @property
     def mention(self) -> str:
@@ -47,12 +50,13 @@ def clean_epic_name(text: str) -> str | None:
 
 class Wachtrij:
     def __init__(self, storage: Storage, cooldown_rounds: int = 1, max_size: int = 1000,
-                 sub_weight: int = 1):
+                 sub_weight: int = 1, verified_only: bool = False):
         self.storage = storage
         self.db = storage.db
         self.cooldown_rounds = max(0, cooldown_rounds)
         self.max_size = max_size
         self.sub_weight = max(1, sub_weight)
+        self.verified_only = verified_only  # alleen spelers met een bevestigde Epic-naam
 
     # ---------- open / dicht / ronde ----------
     @property
@@ -101,13 +105,17 @@ class Wachtrij:
         )
 
     # ---------- aanmelden ----------
-    def join(self, platform: str, user_id: str, display: str, epic_text: str, sub: bool = False) -> tuple[str, str | None]:
-        """Geeft (resultaat, epic-naam). Resultaat: joined, updated, closed, invalid, blocked, cooldown, taken, full."""
+    def join(self, platform: str, user_id: str, display: str, epic_text: str, sub: bool = False,
+             verified: bool = False) -> tuple[str, str | None]:
+        """Geeft (resultaat, epic-naam).
+        Resultaat: joined, updated, closed, invalid, unverified, blocked, cooldown, taken, full."""
         if not self.is_open:
             return "closed", None
         epic = clean_epic_name(epic_text)
         if not epic:
             return "invalid", None
+        if self.verified_only and not verified:
+            return "unverified", epic
         if self.is_blocked(platform, user_id, display, epic):
             return "blocked", epic
         played = self.db.execute(
@@ -128,9 +136,10 @@ class Wachtrij:
         if not exists and self.size() >= self.max_size:
             return "full", epic
         self.db.execute(
-            "INSERT INTO jq_entries VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(platform, user_id) DO UPDATE SET "
-            "display = excluded.display, epic = excluded.epic, sub = excluded.sub",
-            (platform, user_id, display, epic, int(sub), datetime.now(timezone.utc).isoformat()),
+            "INSERT INTO jq_entries (platform, user_id, display, epic, sub, joined_at, verified) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(platform, user_id) DO UPDATE SET "
+            "display = excluded.display, epic = excluded.epic, sub = excluded.sub, verified = excluded.verified",
+            (platform, user_id, display, epic, int(sub), datetime.now(timezone.utc).isoformat(), int(verified)),
         )
         self.db.commit()
         return ("updated" if exists else "joined"), epic
@@ -142,16 +151,16 @@ class Wachtrij:
 
     def get(self, platform: str, user_id: str) -> Entry | None:
         row = self.db.execute(
-            "SELECT platform, user_id, display, epic, sub, joined_at FROM jq_entries "
+            "SELECT platform, user_id, display, epic, sub, joined_at, verified FROM jq_entries "
             "WHERE platform = ? AND user_id = ?", (platform, user_id),
         ).fetchone()
-        return Entry(*row[:4], bool(row[4]), row[5]) if row else None
+        return Entry(*row[:4], bool(row[4]), row[5], bool(row[6])) if row else None
 
     def entries(self) -> list[Entry]:
         rows = self.db.execute(
-            "SELECT platform, user_id, display, epic, sub, joined_at FROM jq_entries ORDER BY joined_at"
+            "SELECT platform, user_id, display, epic, sub, joined_at, verified FROM jq_entries ORDER BY joined_at"
         ).fetchall()
-        return [Entry(*r[:4], bool(r[4]), r[5]) for r in rows]
+        return [Entry(*r[:4], bool(r[4]), r[5], bool(r[6])) for r in rows]
 
     def size(self) -> int:
         return self.db.execute("SELECT COUNT(*) FROM jq_entries").fetchone()[0]
@@ -161,22 +170,55 @@ class Wachtrij:
         self.db.commit()
         return cur.rowcount
 
+    # ---------- sessie (één stream) ----------
+    def session(self) -> str:
+        """Huidige sessie. Na 8 uur zonder keuze begint vanzelf een nieuwe (nieuwe stream)."""
+        sid = self.storage.get_meta("jq_session")
+        last = self.storage.get_meta("jq_last_pick")
+        stale = last and datetime.now(timezone.utc) - datetime.fromisoformat(last) > SESSION_GAP
+        if not sid or stale:
+            sid = self.new_session()
+        return sid
+
+    def new_session(self) -> str:
+        sid = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S") + "-" + secrets.token_hex(3)
+        self.storage.set_meta("jq_session", sid)
+        self.storage.set_meta("jq_last_pick", datetime.now(timezone.utc).isoformat())
+        return sid
+
+    def games(self, platform: str, user_id: str, session: str | None = None) -> int:
+        row = self.db.execute(
+            "SELECT games FROM jq_games WHERE session = ? AND platform = ? AND user_id = ?",
+            (session or self.session(), platform, user_id),
+        ).fetchone()
+        return row[0] if row else 0
+
     # ---------- kiezen ----------
     def pick(self, n: int, rng: random.Random | None = None) -> list[Entry]:
-        """Kies willekeurig n spelers (subs eventueel met meer kans). Gekozen spelers gaan uit de wachtrij."""
+        """Kies eerlijk willekeurig n spelers: eerst wie deze stream het minst heeft gespeeld,
+        daarbinnen willekeurig (subs eventueel met meer kans). Gekozen spelers gaan uit de wachtrij."""
         rng = rng or random.SystemRandom()
+        session = self.session()
         pool = self.entries()
+        played = {(e.platform, e.user_id): self.games(e.platform, e.user_id, session) for e in pool}
         chosen: list[Entry] = []
         while pool and len(chosen) < n:
-            weights = [self.sub_weight if e.sub else 1 for e in pool]
-            e = rng.choices(pool, weights=weights, k=1)[0]
+            fewest = min(played[(e.platform, e.user_id)] for e in pool)
+            group = [e for e in pool if played[(e.platform, e.user_id)] == fewest]
+            weights = [self.sub_weight if e.sub else 1 for e in group]
+            e = rng.choices(group, weights=weights, k=1)[0]
             pool.remove(e)
             chosen.append(e)
         if not chosen:
             return []
         new_round = self.round + 1
         self.storage.set_meta("jq_round", str(new_round))
+        self.storage.set_meta("jq_last_pick", datetime.now(timezone.utc).isoformat())
         for e in chosen:
+            self.db.execute(
+                "INSERT INTO jq_games VALUES (?, ?, ?, 1) ON CONFLICT(session, platform, user_id) "
+                "DO UPDATE SET games = games + 1", (session, e.platform, e.user_id),
+            )
             self.db.execute("DELETE FROM jq_entries WHERE platform = ? AND user_id = ?", (e.platform, e.user_id))
             self.db.execute(
                 "INSERT INTO jq_played VALUES (?, ?, ?) ON CONFLICT(platform, user_id) DO UPDATE SET round = excluded.round",
@@ -225,3 +267,60 @@ class Wachtrij:
         return self.db.execute(
             "SELECT twitch_id, twitch_login FROM jq_links WHERE discord_id = ?", (discord_id,)
         ).fetchall()
+
+    # ---------- vaste registratie (zoals bij Yunite) ----------
+    def register(self, discord_id: int, display: str, epic_text: str, verified: bool) -> str | None:
+        """Registreren of bijwerken. Geeft de Epic-naam, of None als die ongeldig is."""
+        epic = clean_epic_name(epic_text)
+        if not epic:
+            return None
+        self.db.execute(
+            "INSERT INTO jq_registered (discord_id, display, epic, verified, registered_at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(discord_id) DO UPDATE SET display = excluded.display, epic = excluded.epic, "
+            "verified = excluded.verified, registered_at = excluded.registered_at",
+            (discord_id, display, epic, int(verified), datetime.now(timezone.utc).isoformat()),
+        )
+        self.db.commit()
+        return epic
+
+    def unregister(self, discord_id: int) -> bool:
+        cur = self.db.execute("DELETE FROM jq_registered WHERE discord_id = ?", (discord_id,))
+        self.db.commit()
+        return cur.rowcount > 0
+
+    def registration(self, discord_id: int) -> tuple[str, bool, bool] | None:
+        """(epic, verified, auto_join) of None."""
+        row = self.db.execute(
+            "SELECT epic, verified, auto_join FROM jq_registered WHERE discord_id = ?", (discord_id,)
+        ).fetchone()
+        return (row[0], bool(row[1]), bool(row[2])) if row else None
+
+    def set_auto_join(self, discord_id: int, value: bool) -> bool:
+        cur = self.db.execute("UPDATE jq_registered SET auto_join = ? WHERE discord_id = ?", (int(value), discord_id))
+        self.db.commit()
+        return cur.rowcount > 0
+
+    def registrations(self) -> list[tuple[int, str, str, bool, bool]]:
+        """[(discord_id, display, epic, verified, auto_join)]"""
+        rows = self.db.execute(
+            "SELECT discord_id, display, epic, verified, auto_join FROM jq_registered ORDER BY registered_at"
+        ).fetchall()
+        return [(d, n, e, bool(v), bool(a)) for d, n, e, v, a in rows]
+
+    def registration_for_twitch(self, twitch_id: str) -> tuple[str, bool] | None:
+        """Geregistreerde Epic-naam van een Twitch-kijker die zijn Twitch aan Discord heeft gekoppeld."""
+        row = self.db.execute(
+            "SELECT r.epic, r.verified FROM jq_links l JOIN jq_registered r ON r.discord_id = l.discord_id "
+            "WHERE l.twitch_id = ?", (twitch_id,),
+        ).fetchone()
+        return (row[0], bool(row[1])) if row else None
+
+    def open(self) -> int:
+        """Wachtrij openzetten en geregistreerde leden met 'automatisch meedoen' erin zetten.
+        Geeft het aantal dat automatisch is toegevoegd."""
+        self.set_open(True)
+        added = 0
+        for discord_id, display, epic, verified, auto in self.registrations():
+            if auto and self.join("discord", str(discord_id), display, epic, verified=verified)[0] == "joined":
+                added += 1
+        return added

@@ -396,3 +396,154 @@ async def test_whisper_request(tmp_path):
     await runner.cleanup()
     assert seen == {"params": {"from_user_id": "111", "to_user_id": "222"}, "body": {"message": "hoi"},
                     "auth": "Bearer abc", "cid": "cid"}
+
+
+def test_registration_and_auto_join():
+    q = Wachtrij(Storage(":memory:"), cooldown_rounds=1)
+    assert q.register(1, "Anna", "AnnaFN", verified=True) == "AnnaFN"
+    assert q.register(2, "Bob", "BobFN", verified=False) == "BobFN"
+    q.register(3, "Cas", "CasFN", verified=True)
+    assert q.register(4, "X", "?", verified=False) is None
+    assert q.set_auto_join(3, False) and not q.set_auto_join(99, True)
+    assert q.open() == 2                              # Anna en Bob automatisch, Cas niet
+    assert {e.epic for e in q.entries()} == {"AnnaFN", "BobFN"}
+    assert q.get("discord", "1").verified and not q.get("discord", "2").verified
+
+    q.pick(5)                                          # beiden gekozen
+    q.set_open(False)
+    assert q.open() == 0                               # net gespeeld: ronde overslaan
+    q.join("twitch", "t", "T", "TFN")
+    q.pick(1)
+    assert q.open() == 2                               # daarna weer automatisch
+
+    # Twitch gekoppeld aan een registratie
+    q.link_twitch("t9", "anna_tw", 1)
+    assert q.registration_for_twitch("t9") == ("AnnaFN", True)
+    assert q.unregister(1) and q.registration_for_twitch("t9") is None
+
+
+def test_verified_only():
+    q = make_queue(verified_only=True)
+    assert q.join("twitch", "1", "A", "AFN")[0] == "unverified"
+    assert q.join("discord", "2", "B", "BFN", verified=True)[0] == "joined"
+
+
+async def test_twitch_join_uses_registration():
+    said = []
+    q = make_queue(verified_only=True)
+    q.register(5, "Anna", "AnnaFN", verified=True)
+    q.link_twitch("t1", "anna", 5)
+    bot = TwitchJoinBot(q, None, "kanaal", JoinRules())
+    bot.say = said.append
+    await bot.on_message(msg("!join", user_id="t1", name="Anna"))      # zonder naam
+    e = q.get("twitch", "t1")
+    assert e.epic == "AnnaFN" and e.verified
+    await bot.on_message(msg("!join Nep", user_id="t2", name="Nep"))   # niet geregistreerd
+    assert "registreer" in said[-1].lower() and q.get("twitch", "t2") is None
+    q.register(6, "Bob", "BobFN", verified=True)
+    await bot.on_message(msg("!open", user_id="m", name="Mod", badges="moderator/1"))
+    assert "1 geregistreerde" in said[-1]   # Bob; Anna stond er via Twitch al in
+
+
+def test_migrate_jq_entries_without_verified(tmp_path):
+    import sqlite3
+
+    db = tmp_path / "oud.db"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE jq_entries (platform TEXT NOT NULL, user_id TEXT NOT NULL, display TEXT NOT NULL, "
+                "epic TEXT NOT NULL, sub INTEGER NOT NULL DEFAULT 0, joined_at TEXT NOT NULL, "
+                "PRIMARY KEY (platform, user_id))")
+    con.execute("INSERT INTO jq_entries VALUES ('twitch', '1', 'A', 'AFN', 0, '2026-12-01')")
+    con.commit()
+    con.close()
+    q = Wachtrij(Storage(db))
+    assert q.get("twitch", "1").verified is False
+    q.set_open(True)
+    assert q.join("discord", "2", "B", "BFN", verified=True)[0] == "joined"
+
+
+async def test_discord_registration_commands(tmp_path):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from fortnite_bot.bot import Config, FortniteBot
+    from fortnite_bot.joinqueue import JoinQueue, JoinQueuePublic, PanelView
+
+    bot = FortniteBot(Config(token="x", data_dir=Path(tmp_path)))
+    cog = JoinQueue(bot)
+    public = JoinQueuePublic(cog)
+    bot.storage.link_epic(1, "acc", "EchteNaam", "dev", "enc")   # gekoppeld Epic-account
+
+    class Resp:
+        def __init__(self):
+            self.sent = []
+
+        async def send_message(self, text=None, **k):
+            self.sent.append(text)
+
+        async def send_modal(self, m):
+            self.sent.append(m)
+
+    def inter(uid):
+        return SimpleNamespace(user=SimpleNamespace(id=uid, display_name=f"u{uid}"), response=Resp())
+
+    i = inter(1)
+    await JoinQueuePublic.register.callback(public, i, None)
+    assert "EchteNaam" in i.response.sent[0] and "bevestigd via" in i.response.sent[0]
+    assert cog.wachtrij.registration(1) == ("EchteNaam", True, True)
+
+    i = inter(1)                                       # andere naam dan het gekoppelde account
+    await JoinQueuePublic.register.callback(public, i, "Verzonnen")
+    assert cog.wachtrij.registration(1) == ("Verzonnen", False, True)
+
+    i = inter(2)                                       # niet gekoppeld, geen naam
+    await JoinQueuePublic.register.callback(public, i, None)
+    assert "/epic koppelen" in i.response.sent[0]
+
+    # paneel: geregistreerd = met één klik meedoen, zonder venster
+    cog.wachtrij.register(3, "u3", "SnelFN", verified=False)
+    cog.wachtrij.set_open(True)
+    i = inter(3)
+    await PanelView(cog).join.callback(i)
+    assert "SnelFN" in i.response.sent[0] and cog.wachtrij.get("discord", "3") is not None
+    i = inter(4)                                       # niet geregistreerd: venster om naam in te vullen
+    await PanelView(cog).join.callback(i)
+    assert not isinstance(i.response.sent[0], str)
+
+    i = inter(3)
+    await JoinQueuePublic.status.callback(public, i)
+    assert "SnelFN" in i.response.sent[0] and "ja" in i.response.sent[0]
+    i = inter(3)
+    await JoinQueuePublic.unregister.callback(public, i)
+    assert cog.wachtrij.registration(3) is None and cog.wachtrij.get("discord", "3") is None
+    await bot.close()
+
+
+def test_fair_pick_rotates_players():
+    q = make_queue(cooldown_rounds=0)
+    people = [("twitch", str(i), f"u{i}", f"Speler{i}") for i in range(6)]
+    seen = []
+    for rnd in range(3):
+        for p in people:
+            q.join(*p)
+        chosen = q.pick(2, random.Random(rnd))
+        seen += [e.user_id for e in chosen]
+    assert sorted(seen) == [str(i) for i in range(6)]   # 3 rondes x 2: iedereen precies één keer
+    for p in people:
+        q.join(*p)
+    fourth = q.pick(2)
+    assert all(q.games("twitch", e.user_id) == 2 for e in fourth)
+    q.new_session()                                       # nieuwe stream: tellers op 0
+    assert all(q.games("twitch", str(i)) == 0 for i in range(6))
+
+
+def test_session_resets_after_long_break():
+    from fortnite_bot.wachtrij import SESSION_GAP
+
+    q = make_queue(cooldown_rounds=0)
+    q.join("twitch", "1", "A", "AFN")
+    q.pick(1)
+    assert q.games("twitch", "1") == 1
+    old = (datetime.now(timezone.utc) - SESSION_GAP - timedelta(minutes=1)).isoformat()
+    q.storage.set_meta("jq_last_pick", old)
+    assert q.games("twitch", "1") == 0                    # 8 uur niets gekozen = nieuwe stream

@@ -65,7 +65,16 @@ CREATE TABLE IF NOT EXISTS jq_entries (       -- !join-wachtrij
     epic      TEXT NOT NULL,
     sub       INTEGER NOT NULL DEFAULT 0,
     joined_at TEXT NOT NULL,
+    verified  INTEGER NOT NULL DEFAULT 0,        -- Epic-naam bevestigd via een Epic-koppeling
     PRIMARY KEY (platform, user_id)
+);
+CREATE TABLE IF NOT EXISTS jq_registered (     -- vaste registratie voor de customs (zoals bij Yunite)
+    discord_id    INTEGER PRIMARY KEY,
+    display       TEXT NOT NULL,
+    epic          TEXT NOT NULL,
+    verified      INTEGER NOT NULL DEFAULT 0,
+    auto_join     INTEGER NOT NULL DEFAULT 1,    -- automatisch in de wachtrij als die opengaat
+    registered_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS jq_blocked (
     kind     TEXT NOT NULL,                      -- 'twitch', 'discord' of 'epic'
@@ -78,6 +87,13 @@ CREATE TABLE IF NOT EXISTS jq_links (         -- Twitch-account gekoppeld aan Di
     twitch_login TEXT NOT NULL,
     discord_id   INTEGER NOT NULL,
     linked_at    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS jq_games (         -- hoe vaak iemand deze stream al gekozen is
+    session  TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    user_id  TEXT NOT NULL,
+    games    INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (session, platform, user_id)
 );
 CREATE TABLE IF NOT EXISTS jq_played (
     platform TEXT NOT NULL,
@@ -123,6 +139,9 @@ class Storage:
                 "SELECT user_id, account_id, display_name, device_id, secret_enc, linked_at, 1 FROM epic_accounts"
             )
             self.db.execute("DROP TABLE epic_accounts")
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(jq_entries)")}
+        if "verified" not in cols:
+            self.db.execute("ALTER TABLE jq_entries ADD COLUMN verified INTEGER NOT NULL DEFAULT 0")
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(sac_watch)")}
         for name in ("enabled", "points_spent", "points_bonus"):
             if name not in cols:

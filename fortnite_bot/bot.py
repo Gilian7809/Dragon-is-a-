@@ -66,6 +66,7 @@ class Config:
     jq_cooldown_rounds: int = 1           # na gekozen worden zoveel rondes overslaan
     jq_sub_weight: int = 1                # 2 = subs hebben 2x zoveel kans
     jq_max: int = 1000
+    jq_verified_only: bool = False        # alleen geverifieerde Epic-namen (via Epic-koppeling)
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -112,6 +113,7 @@ class Config:
             jq_cooldown_rounds=opt_int_default("JOIN_COOLDOWN_ROUNDS", 1),
             jq_sub_weight=opt_int_default("JOIN_SUB_WEIGHT", 1),
             jq_max=opt_int_default("JOIN_MAX", 1000),
+            jq_verified_only=os.getenv("JOIN_VERIFIED_ONLY", "").strip().lower() in ("1", "true", "ja", "yes"),
         )
 
 

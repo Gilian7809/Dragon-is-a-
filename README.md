@@ -137,12 +137,25 @@ Kijkers melden zich aan in de **Twitch-chat** (`!join EpicNaam`) of in **Discord
 | Streamer en mods | `!kies 10` | 10 willekeurige spelers kiezen; ze krijgen een nieuwe custom key privé |
 | Iedereen | `!koppel 123456` | Twitch koppelen aan Discord (code via `/twitchkoppelen`) |
 | Streamer en mods | `!leeg` | Wachtrij leegmaken |
+| Streamer en mods | `!nieuwestream` | Iedereen weer op 0 keer gespeeld (gebeurt ook vanzelf na 8 uur zonder keuze) |
 | Streamer en mods | `!blokkeer naam` / `!deblokkeer naam` | Iemand (bijv. een streamsniper) blokkeren |
 
 De bot antwoordt niet op elke `!join` (dat zou de chat volspammen), maar zet elke 20 seconden een samenvatting in de chat. Alleen bij een probleem (bijvoorbeeld "volg eerst het kanaal") krijgt iemand direct antwoord.
 
 **In Discord** (alleen voor beheerders, met *Server beheren*):
 `/wachtrij paneel` plaatst een paneel met **Meedoen** / **Afmelden** voor Discord-leden. Verder `/wachtrij open`, `sluit`, `kies`, `toon` (met Epic-namen, alleen voor jou), `leeg`, `blokkeer` (Twitch-naam, Discord-ID of Epic-naam), `deblokkeer` en `geblokkeerd`.
+
+**Vast registreren (zoals bij Yunite)**
+
+Discord-leden registreren zich één keer met `/customs registreren`:
+- Wie zijn Epic-account aan de bot heeft gekoppeld (`/epic koppelen`, eenmalig is genoeg), krijgt een **bevestigde** Epic-naam ✅. Een verzonnen naam is dan te herkennen. Met `JOIN_VERIFIED_ONLY=true` mogen alleen bevestigde namen meedoen.
+- Gaat de wachtrij open (`!open` of `/wachtrij open`), dan staan alle geregistreerde leden er **automatisch** in. Uitzetten kan met `/customs automatisch aan:False`; dan doe je mee met één klik op **Meedoen** in het paneel.
+- Wie ook zijn Twitch heeft gekoppeld (`/twitchkoppelen`), kan in de chat gewoon `!join` typen, zonder naam.
+- `/customs status` en `/customs uitschrijven` voor leden; `/wachtrij geregistreerd` toont de host wie er geregistreerd is.
+
+**Eerlijk willekeurig kiezen**
+
+Kiezen gaat willekeurig, niet op volgorde van aanmelden. Maar wie deze stream het **minst** heeft gespeeld, gaat voor: pas als iedereen in de wachtrij een keer aan de beurt is geweest, kan iemand een tweede keer gekozen worden. Daarbinnen is het willekeurig (subs eventueel met meer kans). In het overzicht zie je per speler de hoeveelste keer het is. Een nieuwe stream begint vanzelf na 8 uur zonder keuze, of met `!nieuwestream` / `/wachtrij nieuwestream`.
 
 **De custom key privé bezorgen**
 

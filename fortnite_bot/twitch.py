@@ -444,7 +444,8 @@ class TwitchJoinBot:
         q = self.wachtrij
 
         if cmd == "!join":
-            if not rest:
+            reg = q.registration_for_twitch(m.user_id)
+            if not rest and not reg:
                 self.say(f"@{m.display} typ !join JouwEpicNaam")
                 return
             if not q.is_open:
@@ -454,9 +455,16 @@ class TwitchJoinBot:
             if problem:
                 self.say(f"@{m.display} {problem}")
                 return
-            result, epic = q.join("twitch", m.user_id, m.display, rest, sub=m.is_sub)
+            # Geregistreerd via Discord? Dan die (eventueel geverifieerde) naam gebruiken
+            if reg and (not rest or rest.lower() == reg[0].lower()):
+                name, verified = reg
+            else:
+                name, verified = rest, False
+            result, epic = q.join("twitch", m.user_id, m.display, name, sub=m.is_sub, verified=verified)
             reply = {
                 "invalid": "dat is geen geldige Epic-naam (3-16 tekens).",
+                "unverified": "alleen geregistreerde spelers met een bevestigde Epic-naam kunnen meedoen. "
+                              "Registreer je in onze Discord met /customs registreren.",
                 "blocked": "je kunt niet meedoen.",
                 "cooldown": "je hebt net gespeeld. Geef anderen ook een kans, de volgende keer weer!",
                 "taken": "die Epic-naam staat al in de wachtrij.",
@@ -487,8 +495,9 @@ class TwitchJoinBot:
     async def mod_command(self, m: ChatMessage, cmd: str, rest: str) -> None:
         q = self.wachtrij
         if cmd == "!open":
-            q.set_open(True)
-            self.say("🎮 De wachtrij is open! Meedoen: !join JouwEpicNaam")
+            auto = q.open()
+            extra = f" ({auto} geregistreerde spelers staan er al in)" if auto else ""
+            self.say(f"🎮 De wachtrij is open!{extra} Meedoen: !join JouwEpicNaam")
         elif cmd in ("!dicht", "!close"):
             q.set_open(False)
             self.say(f"🔒 De wachtrij is dicht. {q.size()} aanmeldingen.")
@@ -502,6 +511,9 @@ class TwitchJoinBot:
                      + ". De custom key staat in je Discord-DM of Twitch-fluisterberichten (whispers).")
             if self.on_pick:
                 await self.on_pick(chosen)
+        elif cmd == "!nieuwestream":
+            q.new_session()
+            self.say("🔄 Nieuwe stream: iedereen heeft weer evenveel kans om gekozen te worden.")
         elif cmd in ("!leeg", "!clear"):
             n = q.clear()
             self.say(f"Wachtrij leeggemaakt ({n} weg).")
