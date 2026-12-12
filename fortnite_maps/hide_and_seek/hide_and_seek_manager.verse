@@ -1,6 +1,6 @@
 # Hide and seek met host-bediening
 # --------------------------------
-# Alleen de host (de eerste speler in de sessie) kan rondes starten en stoppen.
+# Alleen de host (de eerste speler, of wie de hostcode intoetst) kan rondes starten en stoppen.
 # Plaats dit apparaat in je UEFN-project en koppel de onderdelen in het Details-paneel.
 # Zie BOUWEN.md voor het stappenplan.
 
@@ -12,6 +12,12 @@ using { /Verse.org/Random }
 using { /UnrealEngine.com/Temporary/Diagnostics }
 
 Bericht<localizes>(Tekst:string):message = "{Tekst}"
+
+# Eén codeknop: geeft zijn cijfer door aan de manager
+code_knop := class:
+    Manager : hide_and_seek_manager
+    Cijfer : string
+    OnDruk(A:agent) : void = Manager.CodeInvoer(A, Cijfer)
 
 hide_and_seek_manager := class(creative_device):
 
@@ -33,6 +39,14 @@ hide_and_seek_manager := class(creative_device):
     @editable KnopStart : button_device = button_device{}
     @editable KnopStop : button_device = button_device{}
 
+    # ---------- Hostcode (nodig bij custom key) ----------
+    # Leeg = de eerste speler wordt host (goed bij een privé-party op uitnodiging).
+    # Ingevuld, bv. "314231" = alleen wie deze code intoetst op de codeknoppen wordt host.
+    # Knop 1 in de lijst = cijfer 1, knop 2 = cijfer 2, enz.
+    @editable HostCode : string = ""
+    @editable CodeKnoppen : []button_device = array{}
+    @editable MaxPogingen : int = 3
+
     # ---------- Berichten ----------
     @editable Mededeling : hud_message_device = hud_message_device{}
     @editable PriveBericht : hud_message_device = hud_message_device{}
@@ -46,6 +60,8 @@ hide_and_seek_manager := class(creative_device):
 
     # ---------- Toestand ----------
     var Host : ?agent = false
+    var Ingevoerd : [agent]string = map{}
+    var Pogingen : [agent]int = map{}
     var Bezig : logic = false
     var Losgelaten : logic = false
     var RondeNr : int = 0
@@ -58,6 +74,8 @@ hide_and_seek_manager := class(creative_device):
             ZetHostAlsLeeg(Speler)
             Abonneer(Speler)
         GetPlayspace().PlayerAddedEvent().Subscribe(OnSpelerErbij)
+        for (I -> Knop : CodeKnoppen):
+            Knop.InteractedWithEvent.Subscribe(code_knop{Manager := Self, Cijfer := "{I + 1}"}.OnDruk)
         GetPlayspace().PlayerRemovedEvent().Subscribe(OnSpelerWeg)
         for (S : Spawners):
             S.SpawnedEvent.Subscribe(OnGespawnd)
@@ -70,9 +88,34 @@ hide_and_seek_manager := class(creative_device):
         H = A
 
     ZetHostAlsLeeg(A:agent) : void =
-        if (not Host?):
+        if (HostCode = "", not Host?):
             set Host = option{A}
             spawn { NaarHostRuimte(A) }
+
+    CodeInvoer(A:agent, Cijfer:string) : void =
+        if (HostCode = ""):
+            return
+        if (Host?):
+            Prive(A, "Er is al een host.")
+            return
+        Pogingen_A := if (P := Pogingen[A]) then P else 0
+        if (Pogingen_A >= MaxPogingen):
+            Prive(A, "Te veel foute pogingen.")
+            return
+        Oud := if (X := Ingevoerd[A]) then X else ""
+        Nieuw := Oud + Cijfer
+        if (Nieuw = HostCode):
+            if (set Ingevoerd[A] = "") {}
+            set Host = option{A}
+            HostRuimte.Teleport(A)
+            Prive(A, "Code juist: jij bent de host.")
+        else if (Nieuw.Length >= HostCode.Length):
+            if (set Ingevoerd[A] = "") {}
+            if (set Pogingen[A] = Pogingen_A + 1) {}
+            Prive(A, "Onjuiste code.")
+        else:
+            if (set Ingevoerd[A] = Nieuw) {}
+            Prive(A, "Cijfer {Nieuw.Length} van {HostCode.Length} ingevoerd.")
 
     NaarHostRuimte(A:agent)<suspends> : void =
         Sleep(2.0)
@@ -89,7 +132,11 @@ hide_and_seek_manager := class(creative_device):
         set Verstoppers = Zonder(Verstoppers, Speler)
         set Zoekers = Zonder(Zoekers, Speler)
         if (H := Host?, H = Speler):
-            Iedereen("De host is weg. Start een nieuwe sessie om verder te spelen.")
+            if (HostCode = ""):
+                Iedereen("De host is weg. Start een nieuwe sessie om verder te spelen.")
+            else:
+                set Host = false  # de host kan terugkomen en opnieuw de code intoetsen
+                Iedereen("De host is weg. Even pauze tot de host terug is.")
         if (Bezig?):
             if (Verstoppers.Length = 0):
                 EindeRonde(true)

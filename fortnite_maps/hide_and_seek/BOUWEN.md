@@ -51,6 +51,7 @@ Klik op `hide_and_seek_manager` en vul in het **Details**-paneel in:
 - *VerstopSeconden* en *RondeSeconden*: tijd om te verstoppen en hoe lang een ronde duurt.
 - *GevondenWordtZoeker*: aan = gevonden verstoppers zoeken mee; uit = ze kijken mee vanuit de lobby.
 - *HostDoetMee*: aan = de host is altijd een van de zoekers.
+- *HostCode, CodeKnoppen, MaxPogingen*: alleen nodig bij een custom key. Zie "Met een custom key" in `../README.md`.
 
 ## 6. Eilandinstellingen
 
@@ -61,7 +62,7 @@ Klik op `hide_and_seek_manager` en vul in het **Details**-paneel in:
 
 ## 7. Zo speel je het
 
-1. Host start het eiland en wordt naar de cabine geteleporteerd.
+1. Host start het eiland en wordt naar de cabine geteleporteerd (met een hostcode: na het intoetsen van de code).
 2. Spelers joinen en komen in de lobby.
 3. **Start ronde**: de bot kiest willekeurig de zoekers. Verstoppers worden over de map verdeeld, zoekers gaan het hok in.
 4. Na de verstoptijd worden de zoekers losgelaten. Een uitgeschakelde verstopper is "gevonden".

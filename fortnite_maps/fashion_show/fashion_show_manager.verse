@@ -1,6 +1,6 @@
 # Fashion show met host-bediening
 # --------------------------------
-# Alleen de host (de eerste speler in de sessie) kan de show bedienen.
+# Alleen de host (de eerste speler, of wie de hostcode intoetst) kan de show bedienen.
 # Plaats dit apparaat in je UEFN-project en koppel de onderdelen in het Details-paneel.
 # Zie BOUWEN.md voor het stappenplan.
 
@@ -10,6 +10,12 @@ using { /Verse.org/Random }
 using { /UnrealEngine.com/Temporary/Diagnostics }
 
 Bericht<localizes>(Tekst:string):message = "{Tekst}"
+
+# Eén codeknop: geeft zijn cijfer door aan de manager
+code_knop := class:
+    Manager : fashion_show_manager
+    Cijfer : string
+    OnDruk(A:agent) : void = Manager.CodeInvoer(A, Cijfer)
 
 fashion_show_manager := class(creative_device):
 
@@ -30,6 +36,14 @@ fashion_show_manager := class(creative_device):
     @editable KnopWinnaar : button_device = button_device{}
     @editable KnopNieuwThema : button_device = button_device{}
 
+    # ---------- Hostcode (nodig bij custom key) ----------
+    # Leeg = de eerste speler wordt host (goed bij een privé-party op uitnodiging).
+    # Ingevuld, bv. "314231" = alleen wie deze code intoetst op de codeknoppen wordt host.
+    # Knop 1 in de lijst = cijfer 1, knop 2 = cijfer 2, enz.
+    @editable HostCode : string = ""
+    @editable CodeKnoppen : []button_device = array{}
+    @editable MaxPogingen : int = 3
+
     # ---------- Berichten ----------
     @editable Mededeling : hud_message_device = hud_message_device{}       # voor iedereen
     @editable PriveBericht : hud_message_device = hud_message_device{}     # voor één speler
@@ -44,6 +58,8 @@ fashion_show_manager := class(creative_device):
 
     # ---------- Toestand ----------
     var Host : ?agent = false
+    var Ingevoerd : [agent]string = map{}
+    var Pogingen : [agent]int = map{}
     var InDeShow : []agent = array{}
     var Wachtrij : []agent = array{}
     var OpCatwalk : ?agent = false
@@ -54,6 +70,8 @@ fashion_show_manager := class(creative_device):
         for (Speler : GetPlayspace().GetPlayers()):
             ZetHostAlsLeeg(Speler)
         GetPlayspace().PlayerAddedEvent().Subscribe(OnSpelerErbij)
+        for (I -> Knop : CodeKnoppen):
+            Knop.InteractedWithEvent.Subscribe(code_knop{Manager := Self, Cijfer := "{I + 1}"}.OnDruk)
         GetPlayspace().PlayerRemovedEvent().Subscribe(OnSpelerWeg)
         KnopNieuweShow.InteractedWithEvent.Subscribe(OnNieuweShow)
         KnopVolgendeRonde.InteractedWithEvent.Subscribe(OnVolgendeRonde)
@@ -69,9 +87,34 @@ fashion_show_manager := class(creative_device):
         H = A
 
     ZetHostAlsLeeg(A:agent) : void =
-        if (not Host?):
+        if (HostCode = "", not Host?):
             set Host = option{A}
             spawn { NaarHostRuimte(A) }
+
+    CodeInvoer(A:agent, Cijfer:string) : void =
+        if (HostCode = ""):
+            return
+        if (Host?):
+            Prive(A, "Er is al een host.")
+            return
+        Pogingen_A := if (P := Pogingen[A]) then P else 0
+        if (Pogingen_A >= MaxPogingen):
+            Prive(A, "Te veel foute pogingen.")
+            return
+        Oud := if (X := Ingevoerd[A]) then X else ""
+        Nieuw := Oud + Cijfer
+        if (Nieuw = HostCode):
+            if (set Ingevoerd[A] = "") {}
+            set Host = option{A}
+            HostRuimte.Teleport(A)
+            Prive(A, "Code juist: jij bent de host.")
+        else if (Nieuw.Length >= HostCode.Length):
+            if (set Ingevoerd[A] = "") {}
+            if (set Pogingen[A] = Pogingen_A + 1) {}
+            Prive(A, "Onjuiste code.")
+        else:
+            if (set Ingevoerd[A] = Nieuw) {}
+            Prive(A, "Cijfer {Nieuw.Length} van {HostCode.Length} ingevoerd.")
 
     NaarHostRuimte(A:agent)<suspends> : void =
         Sleep(2.0)  # even wachten tot de speler gespawnd is
@@ -92,7 +135,11 @@ fashion_show_manager := class(creative_device):
         # Host weg? Dan gaat de bediening op slot (niemand anders wordt host).
         # Start een nieuwe sessie om weer te kunnen hosten.
         if (H := Host?, H = Speler):
-            Iedereen("De host is weg. De show is gepauzeerd.")
+            if (HostCode = ""):
+                Iedereen("De host is weg. Start een nieuwe sessie om verder te spelen.")
+            else:
+                set Host = false  # de host kan terugkomen en opnieuw de code intoetsen
+                Iedereen("De host is weg. Even pauze tot de host terug is.")
 
     # ---------- Hulpjes ----------
     Iedereen(Tekst:string) : void =

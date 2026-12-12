@@ -49,6 +49,7 @@ Klik op het `fashion_show_manager`-apparaat in je level. In het **Details**-pane
 - *Mededeling, PriveBericht* → de HUD-berichten.
 - *OmkleedSeconden*: hoeveel tijd spelers krijgen om hun outfit te wisselen.
 - *Themas*: hier kun je de thema's aanpassen of uitbreiden.
+- *HostCode, CodeKnoppen, MaxPogingen*: alleen nodig bij een custom key. Zie "Met een custom key" in `../README.md`.
 
 ## 5. Eilandinstellingen
 
@@ -56,7 +57,7 @@ Zie de lijst in `../README.md` (bouwen uit, geen wapens, geen omgevingsschade). 
 
 ## 6. Zo speel je het
 
-1. Host start het eiland en wordt naar de cabine geteleporteerd.
+1. Host start het eiland en wordt naar de cabine geteleporteerd (met een hostcode: na het intoetsen van de code).
 2. Spelers joinen (via uitnodiging) en komen op de tribune.
 3. **Nieuwe show**: iedereen behalve de host gaat backstage.
 4. **Volgende ronde**: er komt een willekeurig thema in beeld en het omkleden begint (spelers passen hun outfit aan via het menu, als het eiland dat toestaat).
