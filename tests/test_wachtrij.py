@@ -271,3 +271,128 @@ async def test_device_login_and_refresh(tmp_path):
         tok2 = await auth2.get()
         assert tok2.access == "a2" and store.load().refresh == "r2"
     await runner.cleanup()
+
+
+def test_key_and_links():
+    from fortnite_bot.wachtrij import KEY_CHARS, new_key
+
+    k = new_key()
+    assert len(k) == 8 and set(k) <= set(KEY_CHARS)
+    q = make_queue()
+    q.join("twitch", "t1", "Anna", "AnnaFN")
+    assert q.current_key() is None
+    q.pick(1)
+    q.set_key("ronde1key")
+    assert q.current_key() == "ronde1key" and q.picked_this_round("twitch", "t1")
+    q.join("discord", "5", "Bob", "BobFN")
+    q.pick(1)                                   # nieuwe ronde: oude key geldt niet meer
+    assert q.current_key() is None and not q.picked_this_round("twitch", "t1")
+    q.link_twitch("t1", "anna", 77)
+    assert q.discord_for_twitch("t1") == 77 and q.twitch_for_discord(77) == [("t1", "anna")]
+    assert q.unlink_twitch(77) and q.discord_for_twitch("t1") is None
+
+
+async def test_key_delivery(tmp_path):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from fortnite_bot.bot import Config, FortniteBot
+    from fortnite_bot.joinqueue import JoinQueue, JoinQueuePublic
+
+    bot = FortniteBot(Config(token="x", data_dir=Path(tmp_path), jq_channel_id=77))
+    bot.owner_ids_set = {1}
+    cog = JoinQueue(bot)
+    dms, whispers, chat, posted = [], [], [], []
+
+    async def fetch_user(uid):
+        if uid == 666:  # DM's dicht
+            raise discord_forbidden()
+        return SimpleNamespace(send=lambda t: asyncio.sleep(0, dms.append((uid, t))))
+
+    def discord_forbidden():
+        import discord
+        return discord.HTTPException(SimpleNamespace(status=403, reason="x"), "dicht")
+
+    bot.get_user = lambda uid: None
+    bot.fetch_user = fetch_user
+    bot.get_channel = lambda cid: SimpleNamespace(send=lambda **k: asyncio.sleep(0, posted.append(k)))
+
+    class FakeHelix:
+        async def whisper(self, uid, text):
+            if uid == "t-geblokkeerd":
+                raise TwitchError("HTTP 403")
+            whispers.append((uid, text))
+
+    cog.helix = FakeHelix()
+    cog.twitch = SimpleNamespace(say=chat.append)
+    q = cog.wachtrij
+    q.set_open(True)
+    q.join("discord", "5", "Dis", "DisFN")              # Discord: DM
+    q.join("twitch", "t-gekoppeld", "Gek", "GekFN")     # Twitch, gekoppeld: DM
+    q.join("twitch", "t-los", "Los", "LosFN")           # Twitch, niet gekoppeld: whisper
+    q.join("twitch", "t-geblokkeerd", "Blok", "BlokFN") # whisper lukt niet
+    q.join("discord", "666", "Dicht", "DichtFN")        # DM's dicht, geen Twitch: niet bezorgd
+
+    # koppelen via de chat
+    code = cog.new_link_code(9)
+    reply = await cog.link_from_chat(msg(f"!koppel {code}", user_id="t-gekoppeld", name="Gek"), code)
+    assert "gekoppeld" in reply and q.discord_for_twitch("t-gekoppeld") == 9
+    assert "klopt niet" in await cog.link_from_chat(msg("!koppel 1"), "123456")  # code is eenmalig
+    dms.clear()
+
+    chosen = q.pick(10)
+    embed = await cog.after_pick(chosen, "geheim123")
+    assert {uid for uid, _ in dms} == {5, 9} and all("geheim123" in t for _, t in dms)
+    assert [uid for uid, _ in whispers] == ["t-los"] and "geheim123" in whispers[0][1]
+    desc = embed.description
+    assert desc.count("✉️") == 3 and desc.count("⚠️ niet bezorgd") == 2
+    assert "||`geheim123`||" in embed.fields[0].value and posted[0]["embed"] is embed
+    assert "@Blok" in chat[-1] and "/twitchkoppelen" in chat[-1]
+
+    # /key: alleen voor gekozen spelers (ook via gekoppelde Twitch)
+    public = JoinQueuePublic(cog)
+
+    class Resp:
+        sent = []
+
+        async def send_message(self, text, **k):
+            self.sent.append(text)
+
+    def inter(uid):
+        return SimpleNamespace(user=SimpleNamespace(id=uid), response=Resp())
+
+    await JoinQueuePublic.key.callback(public, inter(9))
+    await JoinQueuePublic.key.callback(public, inter(12345))
+    assert "geheim123" in Resp.sent[0] and "niet gekozen" in Resp.sent[1]
+    await bot.close()
+
+
+async def test_whisper_request(tmp_path):
+    from fortnite_bot.twitch import Helix
+
+    seen = {}
+
+    async def whisper(request):
+        seen.update(params=dict(request.query), body=await request.json(),
+                    auth=request.headers["Authorization"], cid=request.headers["Client-Id"])
+        return web.Response(status=204)
+
+    async def validate(request):
+        return web.json_response({"login": "bot", "user_id": "111"})
+
+    app = web.Application()
+    app.router.add_post("/helix/whispers", whisper)
+    app.router.add_get("/oauth2/validate", validate)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    store = TokenStore(tmp_path / "t.json", None)
+    store.save(TwitchToken("abc", "ref"))
+    async with aiohttp.ClientSession() as session:
+        auth = TwitchAuth(session, "cid", store, id_url=f"http://127.0.0.1:{port}/oauth2")
+        await Helix(session, auth, url=f"http://127.0.0.1:{port}/helix").whisper("222", "hoi")
+    await runner.cleanup()
+    assert seen == {"params": {"from_user_id": "111", "to_user_id": "222"}, "body": {"message": "hoi"},
+                    "auth": "Bearer abc", "cid": "cid"}

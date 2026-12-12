@@ -27,7 +27,7 @@ from .premium import NotOwner, NotPremium, Premium
 from .stw import SaveTheWorld
 from .creator import CreatorCode
 from .wishlist import Wishlist
-from .joinqueue import JoinQueue
+from .joinqueue import JoinQueue, JoinQueuePublic
 
 log = logging.getLogger(__name__)
 
@@ -166,7 +166,9 @@ class FortniteBot(commands.Bot):
         await self.add_cog(Premium(self))
         await self.add_cog(CreatorCode(self))
         await self.add_cog(Wishlist(self))
-        await self.add_cog(JoinQueue(self))
+        queue = JoinQueue(self)
+        await self.add_cog(queue)
+        await self.add_cog(JoinQueuePublic(queue))
         if self.config.dev_guild:
             guild = discord.Object(id=self.config.dev_guild)
             self.tree.copy_global_to(guild=guild)

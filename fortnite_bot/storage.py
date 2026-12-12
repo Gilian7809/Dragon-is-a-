@@ -73,6 +73,12 @@ CREATE TABLE IF NOT EXISTS jq_blocked (
     added_at TEXT NOT NULL,
     PRIMARY KEY (kind, value)
 );
+CREATE TABLE IF NOT EXISTS jq_links (         -- Twitch-account gekoppeld aan Discord (voor key per DM)
+    twitch_id    TEXT PRIMARY KEY,
+    twitch_login TEXT NOT NULL,
+    discord_id   INTEGER NOT NULL,
+    linked_at    TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS jq_played (
     platform TEXT NOT NULL,
     user_id  TEXT NOT NULL,

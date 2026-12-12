@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import random
 import re
+import secrets
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -29,6 +30,14 @@ class Entry:
     @property
     def mention(self) -> str:
         return f"<@{self.user_id}>" if self.platform == "discord" else f"@{self.display}"
+
+
+KEY_CHARS = "abcdefghjkmnpqrstuvwxyz23456789"  # geen 0/o, 1/l/i: makkelijk over te typen
+
+
+def new_key(length: int = 8) -> str:
+    """Willekeurige custom key, bijv. 'k7mq2xra'."""
+    return "".join(secrets.choice(KEY_CHARS) for _ in range(length))
 
 
 def clean_epic_name(text: str) -> str | None:
@@ -175,3 +184,44 @@ class Wachtrij:
             )
         self.db.commit()
         return chosen
+
+    # ---------- custom key van de huidige ronde ----------
+    def set_key(self, key: str) -> None:
+        self.storage.set_meta("jq_key", key)
+        self.storage.set_meta("jq_key_round", str(self.round))
+
+    def current_key(self) -> str | None:
+        """De key, maar alleen als die bij de laatste ronde hoort."""
+        if self.storage.get_meta("jq_key_round") != str(self.round):
+            return None
+        return self.storage.get_meta("jq_key") or None
+
+    def picked_this_round(self, platform: str, user_id: str) -> bool:
+        row = self.db.execute(
+            "SELECT round FROM jq_played WHERE platform = ? AND user_id = ?", (platform, user_id)
+        ).fetchone()
+        return bool(row) and row[0] == self.round and self.round > 0
+
+    # ---------- Twitch <-> Discord ----------
+    def link_twitch(self, twitch_id: str, twitch_login: str, discord_id: int) -> None:
+        self.db.execute(
+            "INSERT INTO jq_links VALUES (?, ?, ?, ?) ON CONFLICT(twitch_id) DO UPDATE SET "
+            "twitch_login = excluded.twitch_login, discord_id = excluded.discord_id, linked_at = excluded.linked_at",
+            (twitch_id, twitch_login, discord_id, datetime.now(timezone.utc).isoformat()),
+        )
+        self.db.commit()
+
+    def unlink_twitch(self, discord_id: int) -> bool:
+        cur = self.db.execute("DELETE FROM jq_links WHERE discord_id = ?", (discord_id,))
+        self.db.commit()
+        return cur.rowcount > 0
+
+    def discord_for_twitch(self, twitch_id: str) -> int | None:
+        row = self.db.execute("SELECT discord_id FROM jq_links WHERE twitch_id = ?", (twitch_id,)).fetchone()
+        return row[0] if row else None
+
+    def twitch_for_discord(self, discord_id: int) -> list[tuple[str, str]]:
+        """[(twitch_id, twitch_login)]"""
+        return self.db.execute(
+            "SELECT twitch_id, twitch_login FROM jq_links WHERE discord_id = ?", (discord_id,)
+        ).fetchall()

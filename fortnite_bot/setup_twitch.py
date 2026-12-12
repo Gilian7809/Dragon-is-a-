@@ -3,7 +3,8 @@
 Gebruik:  python -m fortnite_bot.setup_twitch
 
 Je logt in op Twitch' eigen website; de bot krijgt nooit je wachtwoord. Hij vraagt alleen:
-chat lezen, chat sturen en volgers bekijken (voor de "minstens X dagen volgen"-regel).
+chat lezen, chat sturen, volgers bekijken (voor de "minstens X dagen volgen"-regel) en
+fluisterberichten sturen (om de custom key privé te bezorgen).
 """
 from __future__ import annotations
 
@@ -41,6 +42,8 @@ async def login(client_id: str, store: TokenStore) -> None:
     print("Is dit niet het kanaal van de streamer? Maak dit account dan moderator in de chat:")
     print(f"   /mod {token.login}")
     print("Anders kan de bot niet zien hoelang iemand volgt.")
+    print("\nVoor whispers (key naar Twitch-kijkers zonder Discord) moet dit account een")
+    print("geverifieerd telefoonnummer hebben: twitch.tv → Instellingen → Beveiliging en privacy.")
 
 
 def main() -> None:

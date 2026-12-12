@@ -3,20 +3,32 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
+import time
 from typing import TYPE_CHECKING
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from .twitch import ChatClient, Helix, JoinRules, TokenStore, TwitchAuth, TwitchJoinBot
-from .wachtrij import Entry, Wachtrij
+import aiohttp
+
+from .twitch import ChatClient, ChatMessage, Helix, JoinRules, TokenStore, TwitchAuth, TwitchError, TwitchJoinBot
+from .wachtrij import Entry, Wachtrij, new_key
 
 if TYPE_CHECKING:
     from .bot import FortniteBot
 
 log = logging.getLogger(__name__)
 JQ_COLOR = discord.Color.from_rgb(145, 70, 255)  # Twitch-paars
+LINK_MINUTES = 10
+
+
+def key_text(key: str, rnd: int, markdown: bool = True) -> str:
+    k = f"`{key}`" if markdown else key
+    return (f"🎉 Je bent gekozen voor ronde {rnd} van de custom games! Custom key: {k} . "
+            "Kies in Fortnite de modus of het eiland dat de streamer noemt, vul deze key in bij "
+            "Custom Matchmaking en ready up. Deel de key met niemand.")
 
 RESULT_TEXT = {
     "joined": "✅ Je staat in de wachtrij als **{epic}**. Gekozen wordt willekeurig, succes!",
@@ -84,7 +96,9 @@ class JoinQueue(commands.GroupCog, group_name="wachtrij", group_description="!jo
         self.wachtrij = Wachtrij(bot.storage, cfg.jq_cooldown_rounds, cfg.jq_max, cfg.jq_sub_weight)
         self.channel_id = cfg.jq_channel_id
         self.twitch: TwitchJoinBot | None = None
+        self.helix: Helix | None = None
         self._tasks: list[asyncio.Task] = []
+        self.link_codes: dict[str, tuple[int, float]] = {}  # code -> (discord_id, verloopt)
 
     async def cog_load(self) -> None:
         self.bot.add_view(PanelView(self))
@@ -96,8 +110,9 @@ class JoinQueue(commands.GroupCog, group_name="wachtrij", group_description="!jo
         auth = TwitchAuth(session, cfg.twitch_client_id,
                           TokenStore(cfg.data_dir / "twitch_token.json", self.bot.vault))
         rules = JoinRules(cfg.jq_min_follow_days, cfg.jq_min_account_days, cfg.jq_subs_only)
-        self.twitch = TwitchJoinBot(self.wachtrij, Helix(session, auth), cfg.twitch_channel, rules,
-                                    on_pick=self.announce_pick)
+        self.helix = Helix(session, auth)
+        self.twitch = TwitchJoinBot(self.wachtrij, self.helix, cfg.twitch_channel, rules,
+                                    on_pick=self.after_pick, on_link=self.link_from_chat)
         self.twitch.chat = ChatClient(session, auth, cfg.twitch_channel, self.twitch.on_message)
         self._tasks = [asyncio.create_task(self.twitch.chat.run()),
                        asyncio.create_task(self.twitch.summary_loop())]
@@ -112,31 +127,77 @@ class JoinQueue(commands.GroupCog, group_name="wachtrij", group_description="!jo
             return False
         return True
 
-    # ---------- gekozen spelers doorgeven ----------
-    def pick_embed(self, chosen: list[Entry]) -> discord.Embed:
+    # ---------- gekozen spelers en de key ----------
+    def pick_embed(self, chosen: list[Entry], key: str, status: dict[str, str] | None = None) -> discord.Embed:
+        status = status or {}
         lines = [f"`{i}.` **{discord.utils.escape_markdown(e.epic)}** · "
                  f"{'Twitch' if e.platform == 'twitch' else 'Discord'}: {e.mention}"
-                 f"{' ⭐' if e.sub else ''}"
+                 f"{' ⭐' if e.sub else ''} {status.get(e.platform + e.user_id, '')}"
                  for i, e in enumerate(chosen, 1)]
-        e = discord.Embed(title=f"🎉 {len(chosen)} speler(s) gekozen", description="\n".join(lines)[:4000],
-                          color=JQ_COLOR)
-        e.set_footer(text=f"Ronde {self.wachtrij.round} · nog {self.wachtrij.size()} in de wachtrij")
+        e = discord.Embed(title=f"🎉 {len(chosen)} speler(s) gekozen · ronde {self.wachtrij.round}",
+                          description="\n".join(lines)[:4000], color=JQ_COLOR)
+        e.add_field(name="Custom key", value=f"||`{key}`||", inline=False)
+        e.set_footer(text=f"Nog {self.wachtrij.size()} in de wachtrij · ✉️ = key bezorgd · ⚠️ = niet bezorgd")
         return e
 
-    async def announce_pick(self, chosen: list[Entry]) -> None:
-        """Epic-namen alleen in het privékanaal voor de host (niet in de openbare chat)."""
+    async def dm(self, discord_id: int, text: str) -> bool:
+        try:
+            user = self.bot.get_user(discord_id) or await self.bot.fetch_user(discord_id)
+            await user.send(text)
+            return True
+        except (discord.HTTPException, ValueError):
+            return False
+
+    async def deliver_key(self, chosen: list[Entry], key: str) -> dict[str, str]:
+        """Key privé naar elke gekozen speler: Discord-DM, of anders een Twitch-fluisterbericht."""
+        rnd = self.wachtrij.round
+        status: dict[str, str] = {}
+        for e in chosen:
+            ok = ""
+            discord_id = int(e.user_id) if e.platform == "discord" else self.wachtrij.discord_for_twitch(e.user_id)
+            if discord_id and await self.dm(discord_id, key_text(key, rnd)):
+                ok = "✉️ DM"
+            elif e.platform == "twitch" and self.helix:
+                try:
+                    await self.helix.whisper(e.user_id, key_text(key, rnd, markdown=False))
+                    ok = "✉️ whisper"
+                except (TwitchError, aiohttp.ClientError, TimeoutError) as err:
+                    log.info("Twitch: whisper naar %s mislukt: %s", e.display, err)
+            status[e.platform + e.user_id] = ok or "⚠️ niet bezorgd"
+            await asyncio.sleep(0.4)  # rustig aan (Discord/Twitch-limieten)
+        return status
+
+    async def after_pick(self, chosen: list[Entry], key: str | None = None) -> discord.Embed:
+        """Key vastleggen en bezorgen; overzicht (met key) in het privékanaal voor de host."""
+        key = key or new_key()
+        self.wachtrij.set_key(key)
+        status = await self.deliver_key(chosen, key)
+        embed = self.pick_embed(chosen, key, status)
         channel = self.bot.get_channel(self.channel_id) if self.channel_id else None
         if hasattr(channel, "send"):
-            await channel.send(embed=self.pick_embed(chosen), allowed_mentions=discord.AllowedMentions.none())
-        for e in chosen:
-            if e.platform != "discord":
-                continue
-            try:
-                user = self.bot.get_user(int(e.user_id)) or await self.bot.fetch_user(int(e.user_id))
-                await user.send("🎉 Je bent gekozen voor de custom games! Je krijgt zo een uitnodiging in Fortnite "
-                                f"(op je Epic-naam **{e.epic}**).")
-            except (discord.HTTPException, ValueError):
-                pass
+            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+        if self.twitch and any(v.startswith("⚠️") for v in status.values()):
+            missing = [e.mention for e in chosen if status[e.platform + e.user_id].startswith("⚠️")]
+            self.twitch.say("Geen key ontvangen? " + ", ".join(missing)
+                            + ": join onze Discord, koppel je Twitch met /twitchkoppelen en gebruik /key.")
+        return embed
+
+    # ---------- Twitch koppelen ----------
+    def new_link_code(self, discord_id: int) -> str:
+        now = time.monotonic()
+        self.link_codes = {c: v for c, v in self.link_codes.items() if v[1] > now}
+        code = f"{secrets.randbelow(900000) + 100000}"
+        self.link_codes[code] = (discord_id, now + LINK_MINUTES * 60)
+        return code
+
+    async def link_from_chat(self, m: ChatMessage, code: str) -> str:
+        entry = self.link_codes.pop(code.strip(), None)
+        if not entry or entry[1] < time.monotonic():
+            return "die code klopt niet of is verlopen. Vraag een nieuwe met /twitchkoppelen in Discord."
+        self.wachtrij.link_twitch(m.user_id, m.login, entry[0])
+        await self.dm(entry[0], f"✅ Je Twitch-account **{m.display}** is gekoppeld. "
+                                "Word je gekozen, dan krijg je de custom key hier.")
+        return "gekoppeld aan Discord! Word je gekozen, dan krijg je de key via een Discord-DM."
 
     # ---------- commando's ----------
     @app_commands.command(name="paneel", description="Plaats een paneel waarmee Discord-leden zich kunnen aanmelden")
@@ -164,18 +225,21 @@ class JoinQueue(commands.GroupCog, group_name="wachtrij", group_description="!jo
             self.twitch.say(f"🔒 De wachtrij is dicht. {self.wachtrij.size()} aanmeldingen.")
         await interaction.response.send_message("🔒 De wachtrij is dicht.", ephemeral=True)
 
-    @app_commands.command(name="kies", description="Kies willekeurig spelers uit de wachtrij")
-    @app_commands.describe(aantal="Hoeveel spelers")
-    async def pick(self, interaction: discord.Interaction, aantal: app_commands.Range[int, 1, 100]):
+    @app_commands.command(name="kies", description="Kies willekeurig spelers en stuur ze de custom key")
+    @app_commands.describe(aantal="Hoeveel spelers",
+                           key="Custom key (leeg = de bot maakt een nieuwe willekeurige key)")
+    async def pick(self, interaction: discord.Interaction, aantal: app_commands.Range[int, 1, 100],
+                   key: app_commands.Range[str, 3, 32] | None = None):
         chosen = self.wachtrij.pick(aantal)
         if not chosen:
             await interaction.response.send_message("De wachtrij is leeg.", ephemeral=True)
             return
-        await interaction.response.send_message(embed=self.pick_embed(chosen), ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
         if self.twitch and any(e.platform == "twitch" for e in chosen):
             self.twitch.say("🎉 Gekozen: " + ", ".join(e.mention for e in chosen if e.platform == "twitch")
-                            + ". Je krijgt zo een uitnodiging!")
-        await self.announce_pick(chosen)
+                            + ". De custom key staat in je Discord-DM of Twitch-fluisterberichten (whispers).")
+        embed = await self.after_pick(chosen, key.strip() if key else None)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     @app_commands.command(name="toon", description="Wie staat er in de wachtrij (met Epic-namen, alleen voor jou)")
     async def show(self, interaction: discord.Interaction):
@@ -225,3 +289,39 @@ class JoinQueue(commands.GroupCog, group_name="wachtrij", group_description="!jo
         rows = self.wachtrij.blocked()
         text = "\n".join(f"{k}: **{discord.utils.escape_markdown(v)}**" for k, v in rows[:80]) or "Niemand."
         await interaction.response.send_message(text, ephemeral=True)
+
+
+class JoinQueuePublic(commands.Cog):
+    """Commando's voor iedereen: Twitch koppelen en je key opvragen."""
+
+    def __init__(self, queue: JoinQueue):
+        self.queue = queue
+
+    @app_commands.command(name="twitchkoppelen", description="Koppel je Twitch-account, zodat je de custom key per DM krijgt")
+    async def link(self, interaction: discord.Interaction):
+        if not self.queue.twitch:
+            await interaction.response.send_message("Twitch staat uit op deze bot.", ephemeral=True)
+            return
+        code = self.queue.new_link_code(interaction.user.id)
+        await interaction.response.send_message(
+            f"Typ dit in de Twitch-chat van **{self.queue.bot.config.twitch_channel}** "
+            f"(binnen {LINK_MINUTES} minuten):\n```\n!koppel {code}\n```", ephemeral=True)
+
+    @app_commands.command(name="twitchontkoppelen", description="Verwijder de koppeling met je Twitch-account")
+    async def unlink(self, interaction: discord.Interaction):
+        ok = self.queue.wachtrij.unlink_twitch(interaction.user.id)
+        await interaction.response.send_message(
+            "Koppeling verwijderd." if ok else "Je had geen Twitch-account gekoppeld.", ephemeral=True)
+
+    @app_commands.command(name="key", description="Je custom key, als je gekozen bent voor de huidige ronde")
+    async def key(self, interaction: discord.Interaction):
+        q = self.queue.wachtrij
+        mine = q.picked_this_round("discord", str(interaction.user.id)) or any(
+            q.picked_this_round("twitch", tid) for tid, _ in q.twitch_for_discord(interaction.user.id))
+        key = q.current_key()
+        if not mine or not key:
+            await interaction.response.send_message(
+                "Je bent niet gekozen voor de huidige ronde. Op Twitch? Koppel dan eerst met `/twitchkoppelen`.",
+                ephemeral=True)
+            return
+        await interaction.response.send_message(key_text(key, q.round), ephemeral=True)

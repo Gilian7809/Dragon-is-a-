@@ -25,7 +25,7 @@ log = logging.getLogger(__name__)
 IRC_URL = "wss://irc-ws.chat.twitch.tv:443"
 ID_URL = "https://id.twitch.tv/oauth2"
 HELIX_URL = "https://api.twitch.tv/helix"
-SCOPES = "chat:read chat:edit moderator:read:followers"
+SCOPES = "chat:read chat:edit moderator:read:followers user:manage:whispers"
 
 
 class TwitchError(Exception):
@@ -167,6 +167,19 @@ class Helix:
         if value is not None or cache_none:
             self._cache[key] = (time.monotonic(), value)
         return value
+
+    async def whisper(self, to_user_id: str, message: str) -> None:
+        """Fluisterbericht van het bot-account. Vereist een geverifieerd telefoonnummer op dat account;
+        Twitch staat maar een beperkt aantal nieuwe ontvangers per dag toe."""
+        token = await self.auth.get()
+        headers = {"Client-Id": self.auth.client_id, "Authorization": f"Bearer {token.access}"}
+        async with self.session.post(
+            f"{self.url}/whispers", params={"from_user_id": token.user_id, "to_user_id": to_user_id},
+            json={"message": message}, headers=headers,
+        ) as r:
+            if r.status not in (200, 204):
+                body = await r.text()
+                raise TwitchError(f"HTTP {r.status}: {body[:200]}")
 
     async def user_id(self, login: str) -> str | None:
         async def fn():
@@ -363,12 +376,14 @@ class TwitchJoinBot:
     """Verwerkt !join en de commando's voor moderators."""
 
     def __init__(self, wachtrij: Wachtrij, helix: Helix | None, channel: str, rules: JoinRules,
-                 on_pick: Callable[[list], Awaitable[None]] | None = None):
+                 on_pick: Callable[[list], Awaitable[None]] | None = None,
+                 on_link: Callable[[ChatMessage, str], Awaitable[str]] | None = None):
         self.wachtrij = wachtrij
         self.helix = helix
         self.channel = channel.lower().lstrip("#")
         self.rules = rules
         self.on_pick = on_pick
+        self.on_link = on_link
         self.chat: ChatClient | None = None
         self.broadcaster_id: str | None = None
         self._joined_since = 0
@@ -453,6 +468,9 @@ class TwitchJoinBot:
                 self._joined_since += 1
             elif reply:
                 self.say(f"@{m.display} {reply}")
+        elif cmd == "!koppel" and self.on_link:
+            reply = await self.on_link(m, rest)
+            self.say(f"@{m.display} {reply}")
         elif cmd in ("!leave", "!uit"):
             if q.leave("twitch", m.user_id):
                 self.say(f"@{m.display} je bent uit de wachtrij.")
@@ -481,7 +499,7 @@ class TwitchJoinBot:
                 self.say("De wachtrij is leeg.")
                 return
             self.say(f"🎉 Gekozen ({len(chosen)}): " + ", ".join(e.mention for e in chosen)
-                     + ". Je krijgt zo een uitnodiging!")
+                     + ". De custom key staat in je Discord-DM of Twitch-fluisterberichten (whispers).")
             if self.on_pick:
                 await self.on_pick(chosen)
         elif cmd in ("!leeg", "!clear"):

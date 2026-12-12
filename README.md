@@ -134,7 +134,8 @@ Kijkers melden zich aan in de **Twitch-chat** (`!join EpicNaam`) of in **Discord
 | Iedereen | `!uit` / `!leave` | Afmelden |
 | Iedereen | `!wachtrij` / `!plek` | Of je erin staat en hoeveel mensen er zijn |
 | Streamer en mods | `!open` / `!dicht` | Wachtrij open of dicht |
-| Streamer en mods | `!kies 10` | 10 willekeurige spelers kiezen |
+| Streamer en mods | `!kies 10` | 10 willekeurige spelers kiezen; ze krijgen een nieuwe custom key privé |
+| Iedereen | `!koppel 123456` | Twitch koppelen aan Discord (code via `/twitchkoppelen`) |
 | Streamer en mods | `!leeg` | Wachtrij leegmaken |
 | Streamer en mods | `!blokkeer naam` / `!deblokkeer naam` | Iemand (bijv. een streamsniper) blokkeren |
 
@@ -142,6 +143,19 @@ De bot antwoordt niet op elke `!join` (dat zou de chat volspammen), maar zet elk
 
 **In Discord** (alleen voor beheerders, met *Server beheren*):
 `/wachtrij paneel` plaatst een paneel met **Meedoen** / **Afmelden** voor Discord-leden. Verder `/wachtrij open`, `sluit`, `kies`, `toon` (met Epic-namen, alleen voor jou), `leeg`, `blokkeer` (Twitch-naam, Discord-ID of Epic-naam), `deblokkeer` en `geblokkeerd`.
+
+**De custom key privé bezorgen**
+
+Bij elke keuze (`!kies` in de chat of `/wachtrij kies` in Discord) maakt de bot een **nieuwe willekeurige key** (of je geeft er zelf een op met `/wachtrij kies aantal:16 key:...`). Alleen de gekozen spelers krijgen hem:
+
+- **Discord-leden**: per DM.
+- **Twitch-kijkers die hun Twitch aan Discord hebben gekoppeld** (`/twitchkoppelen` in Discord, daarna `!koppel code` in de chat): per DM.
+- **Twitch-kijkers zonder Discord**: als Twitch-fluisterbericht (whisper).
+- Kwijt? Gekozen spelers halen de key opnieuw op met `/key` in Discord.
+
+In het privékanaal (`JOIN_CHANNEL_ID`) ziet de host de gekozen Epic-namen, de key (verborgen tot je erop klikt) en per speler of de key is aangekomen (✉️) of niet (⚠️). Wie hem niet kreeg, krijgt in de chat de tip om Discord te joinen. Na een nieuwe ronde geldt de oude key niet meer voor `/key`; gebruik in Fortnite dus ook echt elke ronde de nieuwe key.
+
+Over Twitch-whispers: het account waarmee de bot inlogt moet een **geverifieerd telefoonnummer** hebben, en Twitch staat maar een beperkt aantal nieuwe ontvangers per dag toe (ongeveer 40). Bij veel rondes kun je kijkers dus beter vragen hun Twitch aan Discord te koppelen. Had je `setup_twitch` al gedraaid vóór deze versie? Draai het dan opnieuw: whispers hebben een extra toestemming nodig.
 
 **Tegen streamsnipers en griefers**
 - Alleen wie het kanaal minstens 7 dagen volgt (`JOIN_MIN_FOLLOW_DAYS`) en een Twitch-account heeft van minstens 30 dagen (`JOIN_MIN_ACCOUNT_DAYS`). Of alleen subs (`JOIN_SUBS_ONLY=true`).
@@ -159,7 +173,7 @@ De bot antwoordt niet op elke `!join` (dat zou de chat volspammen), maar zet elk
 4. Gebruik je een apart bot-account? Maak het dan moderator met `/mod botnaam` in de chat. Anders kan de bot niet zien hoelang iemand volgt (de volgcheck gaat dan vanzelf uit).
 5. Start de bot. In het logboek zie je "Twitch: verbonden met #kanaal".
 
-Het Twitch-token staat in `data/twitch_token.json` (versleuteld als `ENCRYPTION_KEY` is ingesteld). De bot vraagt alleen: chat lezen, chat sturen en volgers bekijken.
+Het Twitch-token staat in `data/twitch_token.json` (versleuteld als `ENCRYPTION_KEY` is ingesteld). De bot vraagt alleen: chat lezen, chat sturen, volgers bekijken en fluisterberichten sturen (voor de key).
 
 ## Fortnite-maps (fashion show en hide and seek)
 
